@@ -47,16 +47,18 @@ PixelShaderOutput main(VertexShaderOutput input)
 {
     PixelShaderOutput output;
 
+
     // UVTransformを適用
     float4 transformedUV =
-        mul(
-            float4(input.texcoord, 0.0f, 1.0f),
-            uvTransform
-        );
+    mul(
+        float4(input.texcoord, 0.0f, 1.0f),
+        uvTransform
+    );
 
-    // Textureの色を取得
+    // 変換後のUV座標でTextureを読み込む
     float4 textureColor =
-    gTexture.Sample(gSampler, input.texcoord);
+    gTexture.Sample(gSampler, transformedUV.xy);
+  
 
     // ==============================
     // Alpha Test

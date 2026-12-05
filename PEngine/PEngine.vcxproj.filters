@@ -1,4 +1,4 @@
-<?xml version='1.0' encoding='utf-8'?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003" ToolsVersion="4.0">
   <ItemGroup>
     <Filter Include="ソース ファイル">
@@ -73,6 +73,15 @@
     <Filter Include="Shaders\Samples">
       <UniqueIdentifier>{1CD0909B-49D7-5A3B-AB6B-029DF27DC1B2}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Engine\Renderer\Sprite">
+      <UniqueIdentifier>{ebff0966-e9ca-4881-924d-6d6994bbf804}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Engine\Graphics\Resource">
+      <UniqueIdentifier>{f7d5e03c-68ad-4f65-b310-570389edb140}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Engine\Graphics\Common">
+      <UniqueIdentifier>{bf8ba6b7-b0d0-4ede-beb1-db95025dfa26}</UniqueIdentifier>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Application\main.cpp">
@@ -119,6 +128,36 @@
     </ClCompile>
     <ClCompile Include="Editor\Particle\ParticleEditor.cpp">
       <Filter>Editor\Particle</Filter>
+    </ClCompile>
+    <ClCompile Include="Engine\Renderer\Sprite\SpriteCommon.cpp">
+      <Filter>Engine\Renderer\Sprite</Filter>
+    </ClCompile>
+    <ClCompile Include="Engine\Graphics\Resource\BufferFactory.cpp">
+      <Filter>Engine\Graphics\Resource</Filter>
+    </ClCompile>
+    <ClCompile Include="Engine\Renderer\Sprite\Sprite.cpp">
+      <Filter>Engine\Renderer\Sprite</Filter>
+    </ClCompile>
+    <ClCompile Include="Engine\Renderer\Sprite\SpriteResource.cpp">
+      <Filter>Engine\Renderer\Sprite</Filter>
+    </ClCompile>
+    <ClCompile Include="Engine\Renderer\Sprite\SpriteUpdate.cpp">
+      <Filter>Engine\Renderer\Sprite</Filter>
+    </ClCompile>
+    <ClCompile Include="Engine\Graphics\Descriptor\SrvManager.cpp">
+      <Filter>ソース ファイル</Filter>
+    </ClCompile>
+    <ClCompile Include="Engine\Graphics\Texture\TextureManager.cpp">
+      <Filter>ソース ファイル</Filter>
+    </ClCompile>
+    <ClCompile Include="Engine\Graphics\Texture\TextureLoader.cpp">
+      <Filter>ソース ファイル</Filter>
+    </ClCompile>
+    <ClCompile Include="Engine\Graphics\Texture\TextureLoaderResource.cpp">
+      <Filter>ソース ファイル</Filter>
+    </ClCompile>
+    <ClCompile Include="Engine\Graphics\Texture\TextureLoaderUpload.cpp">
+      <Filter>ソース ファイル</Filter>
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
@@ -201,6 +240,36 @@
     </ClInclude>
     <ClInclude Include="Editor\Particle\ParticleEditor.h">
       <Filter>Editor\Particle</Filter>
+    </ClInclude>
+    <ClInclude Include="Engine\Renderer\Sprite\SpriteCommon.h">
+      <Filter>Engine\Renderer\Sprite</Filter>
+    </ClInclude>
+    <ClInclude Include="Engine\Graphics\Common\GraphicsTypes.h">
+      <Filter>Engine\Graphics\Common</Filter>
+    </ClInclude>
+    <ClInclude Include="Engine\Math\Transform.h">
+      <Filter>Engine\Math</Filter>
+    </ClInclude>
+    <ClInclude Include="Engine\Graphics\Resource\BufferFactory.h">
+      <Filter>Engine\Graphics\Resource</Filter>
+    </ClInclude>
+    <ClInclude Include="Engine\Renderer\Sprite\Sprite.h">
+      <Filter>Engine\Renderer\Sprite</Filter>
+    </ClInclude>
+    <ClInclude Include="Engine\Graphics\Descriptor\SrvManager.h">
+      <Filter>ヘッダー ファイル</Filter>
+    </ClInclude>
+    <ClInclude Include="Engine\Graphics\Texture\TextureManager.h">
+      <Filter>ヘッダー ファイル</Filter>
+    </ClInclude>
+    <ClInclude Include="Engine\Graphics\Texture\TextureLoader.h">
+      <Filter>ヘッダー ファイル</Filter>
+    </ClInclude>
+    <ClInclude Include="Engine\Graphics\Texture\TextureData.h">
+      <Filter>ヘッダー ファイル</Filter>
+    </ClInclude>
+    <ClInclude Include="Engine\Graphics\Texture\TextureHandle.h">
+      <Filter>ヘッダー ファイル</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>

@@ -12,6 +12,10 @@
 #include <numbers>
 #include <vector>
 #include <cassert>
+#include <algorithm>
+#include <cstring>
+#include <iterator>
+#include <utility>
 
 // ==============================
 // Windows
@@ -53,13 +57,6 @@
 #pragma comment(lib, "xaudio2.lib")
 
 // ==============================
-// DirectXTex
-// ==============================
-
-#include "../externals/DirectXTex/DirectXTex.h"
-#include "../externals/DirectXTex/d3dx12.h"
-
-// ==============================
 // ImGui
 // ==============================
 
@@ -83,6 +80,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
 // ==============================
 
 #include "Matrix.h"
+#include "Transform.h"
 
 // ==============================
 // PEngine - Platform
@@ -97,12 +95,18 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
 
 #include "DirectXCommon.h"
 #include "DebugCamera.h"
+#include "GraphicsTypes.h"
+#include "BufferFactory.h"
+#include "Engine/Graphics/Descriptor/SrvManager.h"
+#include "TextureManager.h"
 
 // ==============================
 // PEngine - Renderer
 // ==============================
 
 #include "ParticleManager.h"
+#include "SpriteCommon.h"
+#include "Sprite.h"
 
 // ==============================
 // PEngine - Editor
@@ -119,58 +123,6 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
 
 DebugCamera* gDebugCamera = nullptr;
 
-//Transform構造体
-struct Transform
-{
-	Vector3 scale;
-	Vector3 rotate;
-	Vector3 translate;
-};
-
-struct VertexData {
-	Vector4 position;
-	Vector2 texcoord;
-	Vector3 normal;
-};
-
-// ==============================
-// UVを持たないモデル用頂点データ
-// ==============================
-struct VertexDataNoUV {
-	Vector4 position;
-	Vector3 normal;
-};
-
-// ==============================
-// Lightingの種類
-// ==============================
-enum class LightingType : int32_t {
-	kNone = 0,        // Lightingなし
-	kLambert = 1,     // Lambert反射
-	kHalfLambert = 2, // Half Lambert
-};
-
-// ==============================
-// Material
-// ==============================
-struct Material {
-	Vector4 color;
-	int32_t lightingType;
-	float padding[3];
-	Matrix4x4 uvTransform;
-};
-
-struct TransformationMatrix {
-	Matrix4x4 WVP;
-	Matrix4x4 World;
-};
-
-struct DirectionalLight {
-	Vector4 color;		//ライトの色
-	Vector3 direction;	//ライトの向き
-	float intensity;	//輝度
-};
-
 const uint32_t kSubdivision = 16;
 const uint32_t kVertexCount = kSubdivision * kSubdivision * 6;
 const float pi = 3.1415926535f;
@@ -179,8 +131,7 @@ struct MaterialData {
 	std::string name;
 	std::string textureFilePath;
 
-	// SRV Heap内で使用する番号
-	uint32_t textureIndex = 0;
+	TextureHandle texture = kInvalidTextureHandle;
 };
 
 // ==============================
@@ -475,32 +426,6 @@ IDxcBlob* CompileShader(
 
 }
 
-
-//Resource作成の関数化
-Microsoft::WRL::ComPtr<ID3D12Resource> CreateBufferResource(ID3D12Device* device, size_t sizeInBytes)
-{
-	//頂点リソース用のヒープの設定
-	D3D12_HEAP_PROPERTIES uploadHeapProperties{};
-	uploadHeapProperties.Type = D3D12_HEAP_TYPE_UPLOAD;// UploadHeap
-	//頂点リソースの設定
-	D3D12_RESOURCE_DESC vertexResourceDesc{};
-	//バッファリソース。テクスチャの場合はまた別の設定をする
-	vertexResourceDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-	vertexResourceDesc.Width = sizeInBytes;//リソースのサイズ。今回はVector4を3頂点分 //バッファの場合はこれらは1にする決まり
-	vertexResourceDesc.Height = 1;
-	vertexResourceDesc.DepthOrArraySize = 1;
-	vertexResourceDesc.MipLevels = 1;
-	vertexResourceDesc.SampleDesc.Count = 1; //バッファの場合はこれにする決まり
-	vertexResourceDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-	//実際に頂点リソースを作る
-	Microsoft::WRL::ComPtr<ID3D12Resource> resource = nullptr;
-	HRESULT hr = device->CreateCommittedResource(&uploadHeapProperties, D3D12_HEAP_FLAG_NONE,
-		&vertexResourceDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
-		IID_PPV_ARGS(&resource));
-	assert(SUCCEEDED(hr));
-	return resource;
-}
-
 // DescriptorHeap生成関数
 Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> CreateDescriptorHeap(
 	ID3D12Device* device,
@@ -530,113 +455,6 @@ Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> CreateDescriptorHeap(
 
 	return descriptorHeap;
 }
-
-DirectX::ScratchImage LoadTexture(const std::string& filePath)
-{
-	//テクスチャファイルを作ってほしい読んでプログラムで扱えるようにする
-	DirectX::ScratchImage image{};
-	std::wstring filePathW = ConvertString(filePath);
-	HRESULT hr = DirectX::LoadFromWICFile(filePathW.c_str(), DirectX::WIC_FLAGS_FORCE_SRGB, nullptr, image); assert(SUCCEEDED(hr));
-	// ミップマップの作成
-	DirectX::ScratchImage mipImages{};
-	hr = DirectX::GenerateMipMaps(image.GetImages(), image.GetImageCount(), image.GetMetadata(), DirectX::TEX_FILTER_SRGB, 0, mipImages);
-	assert(SUCCEEDED(hr));
-	// ミップマップ付きのデータを返す
-	return mipImages;
-}
-
-
-Microsoft::WRL::ComPtr<ID3D12Resource> CreateTextureResource(ID3D12Device* device, const DirectX::TexMetadata& metadata)
-{
-	// 1. metadataを基にResourceの設定
-	D3D12_RESOURCE_DESC resourceDesc{};
-	resourceDesc.Width = UINT(metadata.width); // Textureの幅
-	resourceDesc.Height = UINT(metadata.height); // Texture®の高さ
-	resourceDesc.MipLevels = UINT16(metadata.mipLevels); // mipmapの数
-	resourceDesc.DepthOrArraySize = UINT16(metadata.arraySize); //奥行 or 配列Textureの配列数
-	resourceDesc.Format = metadata.format; // TextureのFormat
-	resourceDesc.SampleDesc.Count = 1; // サンプリングカウント。 1固定
-	resourceDesc.Dimension = D3D12_RESOURCE_DIMENSION(metadata.dimension); // Textureの次元数 普段使っているのは2次元
-	// 2. 利用するHeapの設定
-	// 非常に特殊な運用。 02_04exで一般的なケース版がある
-	D3D12_HEAP_PROPERTIES heapProperties{};
-	heapProperties.Type = D3D12_HEAP_TYPE_DEFAULT;
-
-	// 3. Resource
-	Microsoft::WRL::ComPtr<ID3D12Resource> resource = nullptr;
-	HRESULT hr = device->CreateCommittedResource(
-		&heapProperties, // Heapの設定
-		D3D12_HEAP_FLAG_NONE, // Heapの特殊な設定。特になし。
-		&resourceDesc, // Resourceの設定
-		D3D12_RESOURCE_STATE_COPY_DEST, // データ転送される設定
-		nullptr, // Clear最適値。使わないのでnullptr								
-		IID_PPV_ARGS(&resource)); // 作成するResourceポインタへのポインタ
-	assert(SUCCEEDED(hr));
-	return resource;
-}
-
-[[nodiscard]]
-Microsoft::WRL::ComPtr<ID3D12Resource> UploadTextureData(
-	ID3D12Resource* texture,
-	const DirectX::ScratchImage& mipImages,
-	ID3D12Device* device,
-	ID3D12GraphicsCommandList* commandList
-) {
-	// 転送する各MipMapの情報
-	std::vector<D3D12_SUBRESOURCE_DATA> subresources;
-
-	DirectX::PrepareUpload(
-		device,
-		mipImages.GetImages(),
-		mipImages.GetImageCount(),
-		mipImages.GetMetadata(),
-		subresources
-	);
-
-	// 転送用バッファに必要なサイズ
-	uint64_t intermediateSize =
-		GetRequiredIntermediateSize(
-			texture,
-			0,
-			static_cast<UINT>(subresources.size())
-		);
-
-	// UploadHeap上の転送用リソース
-	Microsoft::WRL::ComPtr<ID3D12Resource> intermediateResource =
-		CreateBufferResource(
-			device,
-			static_cast<size_t>(intermediateSize)
-		);
-
-	// UploadHeapからVRAMのTextureへ転送命令を積む
-	UpdateSubresources(
-		commandList,
-		texture,
-		intermediateResource.Get(),
-		0,
-		0,
-		static_cast<UINT>(subresources.size()),
-		subresources.data()
-	);
-
-	// COPY_DESTからシェーダーで読み込める状態へ変更
-	D3D12_RESOURCE_BARRIER barrier{};
-
-	barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-	barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-	barrier.Transition.pResource = texture;
-	barrier.Transition.Subresource =
-		D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-	barrier.Transition.StateBefore =
-		D3D12_RESOURCE_STATE_COPY_DEST;
-	barrier.Transition.StateAfter =
-		D3D12_RESOURCE_STATE_GENERIC_READ;
-
-	commandList->ResourceBarrier(1, &barrier);
-
-	return intermediateResource;
-}
-
 
 Microsoft::WRL::ComPtr<ID3D12Resource> CreateDepthStencilTextureResource(
 	ID3D12Device* device,
@@ -675,20 +493,6 @@ Microsoft::WRL::ComPtr<ID3D12Resource> CreateDepthStencilTextureResource(
 	assert(SUCCEEDED(hr));
 
 	return resource;
-}
-
-D3D12_CPU_DESCRIPTOR_HANDLE GetCPUDescriptorHandle(Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> descriptorHeap, uint32_t descriptorSize, uint32_t index)
-{
-	D3D12_CPU_DESCRIPTOR_HANDLE handleCPU = descriptorHeap->GetCPUDescriptorHandleForHeapStart();
-	handleCPU.ptr += (descriptorSize * index);
-	return handleCPU;
-}
-
-D3D12_GPU_DESCRIPTOR_HANDLE GetGPUDescriptorHandle(Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> descriptorHeap, uint32_t descriptorSize, uint32_t index)
-{
-	D3D12_GPU_DESCRIPTOR_HANDLE handleGPU = descriptorHeap->GetGPUDescriptorHandleForHeapStart();
-	handleGPU.ptr += (descriptorSize * index);
-	return handleGPU;
 }
 
 // ==============================
@@ -997,7 +801,7 @@ void CreateMeshVertexBuffers(
 		assert(!mesh.vertices.empty());
 
 		mesh.vertexResource =
-			CreateBufferResource(
+			BufferFactory::CreateBufferResource(
 				device,
 				sizeof(VertexData) *
 				mesh.vertices.size()
@@ -1864,7 +1668,7 @@ int WINAPI WinMain(
 	// VertexResourceの生成
 	// 球専用の頂点リソース
 	Microsoft::WRL::ComPtr<ID3D12Resource> vertexResourceSphere =
-		CreateBufferResource(
+		BufferFactory::CreateBufferResource(
 			device.Get(),
 			sizeof(VertexData) * kVertexCount
 		);
@@ -1966,7 +1770,7 @@ int WINAPI WinMain(
 	// Plane用頂点リソース
 	// ==============================
 	Microsoft::WRL::ComPtr<ID3D12Resource> vertexResourcePlane =
-		CreateBufferResource(
+		BufferFactory::CreateBufferResource(
 			device.Get(),
 			sizeof(VertexData) * modelDataPlane.vertices.size()
 		);
@@ -1975,13 +1779,13 @@ int WINAPI WinMain(
 	// Utah Teapot用頂点リソース
 	// ==============================
 	Microsoft::WRL::ComPtr<ID3D12Resource> vertexResourceTeapot =
-		CreateBufferResource(
+		BufferFactory::CreateBufferResource(
 			device.Get(),
 			sizeof(VertexData) * modelDataTeapot.vertices.size()
 		);
 
 	// 岩モデル専用頂点リソース
-	auto vertexResourceBlock = CreateBufferResource(
+	auto vertexResourceBlock = BufferFactory::CreateBufferResource(
 		device.Get(), sizeof(VertexData) * modelDataBlock.vertices.size());
 
 	// ==============================
@@ -1989,7 +1793,7 @@ int WINAPI WinMain(
 	// ==============================
 	Microsoft::WRL::ComPtr<ID3D12Resource>
 		vertexResourceBunny =
-		CreateBufferResource(
+		BufferFactory::CreateBufferResource(
 			device.Get(),
 			sizeof(VertexData) *
 			modelDataBunny.vertices.size()
@@ -2000,7 +1804,7 @@ int WINAPI WinMain(
 	// ==============================
 	Microsoft::WRL::ComPtr<ID3D12Resource>
 		vertexResourceFence =
-		CreateBufferResource(
+		BufferFactory::CreateBufferResource(
 			device.Get(),
 			sizeof(VertexData) *
 			modelDataFence.vertices.size()
@@ -2010,21 +1814,16 @@ int WINAPI WinMain(
 	// Suzanne用頂点リソース
 	// ==============================
 	Microsoft::WRL::ComPtr<ID3D12Resource> vertexResourceSuzanne =
-		CreateBufferResource(
+		BufferFactory::CreateBufferResource(
 			device.Get(),
 			sizeof(VertexDataNoUV) * modelDataSuzanne.size()
 		);
-
-
-	//indexResourceSpriteの生成
-	Microsoft::WRL::ComPtr<ID3D12Resource> indexResourceSprite =
-		CreateBufferResource(device.Get(), sizeof(uint32_t) * 6);
 
 	// ==============================
 	// Plane用WVP Resource
 	// ==============================
 	Microsoft::WRL::ComPtr<ID3D12Resource> wvpResourcePlane =
-		CreateBufferResource(
+		BufferFactory::CreateBufferResource(
 			device.Get(),
 			sizeof(TransformationMatrix)
 		);
@@ -2033,7 +1832,7 @@ int WINAPI WinMain(
 	// Sphere用WVP Resource
 	// ==============================
 	Microsoft::WRL::ComPtr<ID3D12Resource> wvpResourceSphere =
-		CreateBufferResource(
+		BufferFactory::CreateBufferResource(
 			device.Get(),
 			sizeof(TransformationMatrix)
 		);
@@ -2042,21 +1841,21 @@ int WINAPI WinMain(
 	// Utah Teapot用WVP Resource
 	// ==============================
 	Microsoft::WRL::ComPtr<ID3D12Resource> wvpResourceTeapot =
-		CreateBufferResource(
+		BufferFactory::CreateBufferResource(
 			device.Get(),
 			sizeof(TransformationMatrix)
 		);
 
 
 	// 岩モデル専用WVPリソース
-	auto wvpResourceBlock = CreateBufferResource(device.Get(), sizeof(TransformationMatrix));
+	auto wvpResourceBlock = BufferFactory::CreateBufferResource(device.Get(), sizeof(TransformationMatrix));
 
 	// ==============================
 	// Stanford Bunny用WVP Resource
 	// ==============================
 	Microsoft::WRL::ComPtr<ID3D12Resource>
 		wvpResourceBunny =
-		CreateBufferResource(
+		BufferFactory::CreateBufferResource(
 			device.Get(),
 			sizeof(TransformationMatrix)
 		);
@@ -2069,7 +1868,7 @@ int WINAPI WinMain(
 	// ==============================
 	Microsoft::WRL::ComPtr<ID3D12Resource>
 		wvpResourceMultiMesh =
-		CreateBufferResource(
+		BufferFactory::CreateBufferResource(
 			device.Get(),
 			sizeof(TransformationMatrix)
 		);
@@ -2081,7 +1880,7 @@ int WINAPI WinMain(
 	// ==============================
 	Microsoft::WRL::ComPtr<ID3D12Resource>
 		wvpResourceMultiMaterial =
-		CreateBufferResource(
+		BufferFactory::CreateBufferResource(
 			device.Get(),
 			sizeof(TransformationMatrix)
 		);
@@ -2093,7 +1892,7 @@ int WINAPI WinMain(
 	// Suzanne用WVP Resource
 	// ==============================
 	Microsoft::WRL::ComPtr<ID3D12Resource> wvpResourceSuzanne =
-		CreateBufferResource(
+		BufferFactory::CreateBufferResource(
 			device.Get(),
 			sizeof(TransformationMatrix)
 		);
@@ -2101,7 +1900,7 @@ int WINAPI WinMain(
 	TransformationMatrix* wvpDataSuzanne = nullptr;
 
 	//平行光源用のResourceの生成
-	Microsoft::WRL::ComPtr<ID3D12Resource> directionalLightResource = CreateBufferResource(device.Get(), sizeof(DirectionalLight));
+	Microsoft::WRL::ComPtr<ID3D12Resource> directionalLightResource = BufferFactory::CreateBufferResource(device.Get(), sizeof(DirectionalLight));
 
 	DirectionalLight* directionalLightData = nullptr;
 
@@ -2242,7 +2041,17 @@ int WINAPI WinMain(
 
 	assert(SUCCEEDED(hr));
 
+	// ========================================
+	// SpriteCommonの初期化
+	// ========================================
+	SpriteCommon spriteCommon;
 
+	bool spriteCommonInitialized = spriteCommon.Initialize(
+		rootSignature.Get(),
+		graphicsPipelineState
+	);
+
+	assert(spriteCommonInitialized);
 
 
 
@@ -2278,51 +2087,11 @@ int WINAPI WinMain(
 	);
 	assert(SUCCEEDED(hr));
 
-	//Sprite用の頂点リソースを作る
-	Microsoft::WRL::ComPtr<ID3D12Resource> vertexResourceSprite = CreateBufferResource(device.Get(), sizeof(VertexData) * 6);
-
-	//頂点バッファビューを作成する
-	D3D12_VERTEX_BUFFER_VIEW vertexBufferViewSprite{};
-	//リソースの先頭アドレスから使う
-	vertexBufferViewSprite.BufferLocation = vertexResourceSprite->GetGPUVirtualAddress();
-	//使用するリソースのサイズは頂点6つ分のサイズ
-	vertexBufferViewSprite.SizeInBytes = sizeof(VertexData) * 6;
-	//1頂点当たりのサイズ
-	vertexBufferViewSprite.StrideInBytes = sizeof(VertexData);
-
-	//Sprite用のtransformationMatrix用のリソースを作る。Matrix4x4 1つ分のサイズを用意
-	Microsoft::WRL::ComPtr<ID3D12Resource> transformationMatrixResourceSprite = CreateBufferResource(device.Get(), sizeof(TransformationMatrix));
-	// データを書き込む
-	Matrix4x4* transformationMatrixDataSprite = nullptr;
-	// 書き込むためのアドレスを取得
-	transformationMatrixResourceSprite->Map(0, nullptr, reinterpret_cast<void**>(&transformationMatrixDataSprite));
-	// 単位行列を書きこんでおく
-	*transformationMatrixDataSprite = Matrix::MakeIdentity4x4();
-
-	// Sprite用Material
-	Microsoft::WRL::ComPtr<ID3D12Resource> materialResourceSprite =
-		CreateBufferResource(device.Get(), sizeof(Material));
-
-	Material* materialDataSprite = nullptr;
-
-	materialResourceSprite->Map(
-		0,
-		nullptr,
-		reinterpret_cast<void**>(&materialDataSprite)
-	);
-
-	materialDataSprite->color = { 1.0f,1.0f,1.0f,1.0f };
-	materialDataSprite->lightingType =
-		static_cast<int32_t>(LightingType::kNone);
-	materialDataSprite->uvTransform = Matrix::MakeIdentity4x4();
-
-
-
 	// ==========================================
 	// MaterialResourceの生成
 	// ==========================================
 	Microsoft::WRL::ComPtr<ID3D12Resource> materialResource =
-		CreateBufferResource(device.Get(), sizeof(Material));
+		BufferFactory::CreateBufferResource(device.Get(), sizeof(Material));
 	// Materialデータを書き込む
 	Material* materialData = nullptr;
 	TransformationMatrix* wvpDataPlane = nullptr;
@@ -2346,7 +2115,7 @@ int WINAPI WinMain(
 	// Suzanne専用MaterialResource
 	// ==========================================
 	Microsoft::WRL::ComPtr<ID3D12Resource> materialResourceSuzanne =
-		CreateBufferResource(device.Get(), sizeof(Material));
+		BufferFactory::CreateBufferResource(device.Get(), sizeof(Material));
 
 	Material* materialDataSuzanne = nullptr;
 
@@ -2390,12 +2159,6 @@ int WINAPI WinMain(
 	vertexBufferViewBlock.BufferLocation = vertexResourceBlock->GetGPUVirtualAddress();
 	vertexBufferViewBlock.SizeInBytes = static_cast<UINT>(sizeof(VertexData) * modelDataBlock.vertices.size());
 	vertexBufferViewBlock.StrideInBytes = sizeof(VertexData);
-
-	//indexBufferViewの作成
-	D3D12_INDEX_BUFFER_VIEW indexBufferViewSprite{};
-	indexBufferViewSprite.BufferLocation = indexResourceSprite->GetGPUVirtualAddress();
-	indexBufferViewSprite.SizeInBytes = sizeof(uint32_t) * 6;
-	indexBufferViewSprite.Format = DXGI_FORMAT_R32_UINT;
 
 	// ==============================
 	// Stanford Bunny用頂点バッファビュー
@@ -2603,7 +2366,7 @@ int WINAPI WinMain(
 	// Fence用WVP
 	Microsoft::WRL::ComPtr<ID3D12Resource>
 		wvpResourceFence =
-		CreateBufferResource(
+		BufferFactory::CreateBufferResource(
 			device.Get(),
 			sizeof(TransformationMatrix)
 		);
@@ -2787,26 +2550,6 @@ int WINAPI WinMain(
 		}
 	}
 
-	//Sprite用の頂点データ
-	VertexData* vertexDataSprite = nullptr;
-	vertexResourceSprite->Map(0, nullptr, reinterpret_cast<void**>(&vertexDataSprite));
-
-	//Spriteの頂点データを設定
-	vertexDataSprite[0].position = { 0.0f, 360.0f, 0.0f, 1.0f };
-	vertexDataSprite[0].texcoord = { 0.0f, 1.0f };
-	vertexDataSprite[1].position = { 0.0f, 0.0f, 0.0f, 1.0f };
-	vertexDataSprite[1].texcoord = { 0.0f, 0.0f };
-	vertexDataSprite[2].position = { 640.0f, 360.0f, 0.0f, 1.0f };
-	vertexDataSprite[2].texcoord = { 1.0f, 1.0f };
-	vertexDataSprite[3].position = { 640.0f, 0.0f, 0.0f, 1.0f };
-	vertexDataSprite[3].texcoord = { 1.0f, 0.0f };
-
-	//インデックスリソースにデータを書き込む
-	uint32_t* indexDataSprite = nullptr;
-	indexResourceSprite->Map(0, nullptr, reinterpret_cast<void**>(&indexDataSprite));
-	indexDataSprite[0] = 0;	indexDataSprite[1] = 1;	indexDataSprite[2] = 2;
-	indexDataSprite[3] = 1;	indexDataSprite[4] = 3;	indexDataSprite[5] = 2;
-
 	//Viewportの設定
 	D3D12_VIEWPORT viewport{};
 	//クライアント領域のサイズに合わせて画面全体に表示
@@ -2941,559 +2684,112 @@ int WINAPI WinMain(
 	assert(frameInitialized);
 	if (!frameInitialized) return -1;
 
-	// SRVは引き続きmain.cppが管理（STEP 2-5で整理）
-	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> srvDescriptorheap = CreateDescriptorHeap(
+	// ImGuiとParticleとテクスチャで1つのSRVヒープを共有する。
+	auto srvDescriptorheap = CreateDescriptorHeap(
 		device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 128, true);
-	const uint32_t descriptorSizeSRV = device->GetDescriptorHandleIncrementSize(
-		D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-
-	// ==============================
-	// Texture読み込み
-	// ==============================
-
-	// ==============================
-	// 1枚目：共通uvChecker
-	// ==============================
-	DirectX::ScratchImage mipImages =
-		LoadTexture("resources/uvChecker.png");
-
-	const DirectX::TexMetadata& metadata =
-		mipImages.GetMetadata();
-
-	Microsoft::WRL::ComPtr<ID3D12Resource> textureResource =
-		CreateTextureResource(
-			device.Get(),
-			metadata
-		);
-
-	Microsoft::WRL::ComPtr<ID3D12Resource> intermediateResource =
-		UploadTextureData(
-			textureResource.Get(),
-			mipImages,
-			device.Get(),
-			commandList
-		);
-
-	// ==============================
-	// 2枚目：Plane用
-	// ==============================
-	DirectX::ScratchImage mipImages2 =
-		LoadTexture(
-			modelDataPlane.material.textureFilePath
-		);
-
-	const DirectX::TexMetadata& metadata2 =
-		mipImages2.GetMetadata();
-
-	Microsoft::WRL::ComPtr<ID3D12Resource> textureResource2 =
-		CreateTextureResource(
-			device.Get(),
-			metadata2
-		);
-
-	Microsoft::WRL::ComPtr<ID3D12Resource> intermediateResource2 =
-		UploadTextureData(
-			textureResource2.Get(),
-			mipImages2,
-			device.Get(),
-			commandList
-		);
-
-	// ==============================
-	// 3枚目：Utah Teapot用
-	// ==============================
-	DirectX::ScratchImage mipImagesTeapot =
-		LoadTexture(
-			modelDataTeapot.material.textureFilePath
-		);
-
-	const DirectX::TexMetadata& metadataTeapot =
-		mipImagesTeapot.GetMetadata();
-
-	Microsoft::WRL::ComPtr<ID3D12Resource>
-		textureResourceTeapot =
-		CreateTextureResource(
-			device.Get(),
-			metadataTeapot
-		);
-
-	Microsoft::WRL::ComPtr<ID3D12Resource>
-		intermediateResourceTeapot =
-		UploadTextureData(
-			textureResourceTeapot.Get(),
-			mipImagesTeapot,
-			device.Get(),
-			commandList
-		);
-
-	// ==============================
-	// 4枚目：Stanford Bunny用
-	// ==============================
-	DirectX::ScratchImage mipImagesBunny =
-		LoadTexture(
-			modelDataBunny.material.textureFilePath
-		);
-
-	const DirectX::TexMetadata& metadataBunny =
-		mipImagesBunny.GetMetadata();
-
-	Microsoft::WRL::ComPtr<ID3D12Resource>
-		textureResourceBunny =
-		CreateTextureResource(
-			device.Get(),
-			metadataBunny
-		);
-
-	Microsoft::WRL::ComPtr<ID3D12Resource>
-		intermediateResourceBunny =
-		UploadTextureData(
-			textureResourceBunny.Get(),
-			mipImagesBunny,
-			device.Get(),
-			commandList
-		);
-
-	// ==============================
-	// Fence用Texture
-	// ==============================
-	DirectX::ScratchImage mipImagesFence =
-		LoadTexture(
-			modelDataFence.material.textureFilePath
-		);
-
-	const DirectX::TexMetadata& metadataFence =
-		mipImagesFence.GetMetadata();
-
-	Microsoft::WRL::ComPtr<ID3D12Resource>
-		textureResourceFence =
-		CreateTextureResource(
-			device.Get(),
-			metadataFence
-		);
-
-	Microsoft::WRL::ComPtr<ID3D12Resource>
-		intermediateResourceFence =
-		UploadTextureData(
-			textureResourceFence.Get(),
-			mipImagesFence,
-			device.Get(),
-			commandList
-		);
-
-	// ==============================
-	// 5枚目：MultiMaterialのCube用
-	// ==============================
-	DirectX::ScratchImage mipImagesMonsterBall =
-		LoadTexture(
-			"resources/monsterBall.png"
-		);
-
-	const DirectX::TexMetadata& metadataMonsterBall =
-		mipImagesMonsterBall.GetMetadata();
-
-	Microsoft::WRL::ComPtr<ID3D12Resource>
-		textureResourceMonsterBall =
-		CreateTextureResource(
-			device.Get(),
-			metadataMonsterBall
-		);
-
-	Microsoft::WRL::ComPtr<ID3D12Resource>
-		intermediateResourceMonsterBall =
-		UploadTextureData(
-			textureResourceMonsterBall.Get(),
-			mipImagesMonsterBall,
-			device.Get(),
-			commandList
-		);
-
-	// ========================================
-	// 破壊可能な岩モデル専用テクスチャ
-	// block.mtl の map_Kd から block.png を取得
-	// ========================================
-	assert(!modelDataBlock.material.textureFilePath.empty());
-	DirectX::ScratchImage mipImagesBlock =
-		LoadTexture(modelDataBlock.material.textureFilePath);
-	const DirectX::TexMetadata& metadataBlock =
-		mipImagesBlock.GetMetadata();
-	Microsoft::WRL::ComPtr<ID3D12Resource> textureResourceBlock =
-		CreateTextureResource(device.Get(), metadataBlock);
-	Microsoft::WRL::ComPtr<ID3D12Resource> intermediateResourceBlock =
-		UploadTextureData(textureResourceBlock.Get(), mipImagesBlock,
-			device.Get(), commandList);
-
-	// ========================================
-	// 岩破壊Particle用テクスチャ
-	// ========================================
-
-	// 自作PNGを読み込む
-	DirectX::ScratchImage mipImagesRock =
-		LoadTexture(
-			"resources/Textures/Particles/RockBreak/rock_fragment_01.png"
-		);
-
-	// テクスチャ情報を取得
-	const DirectX::TexMetadata& metadataRock =
-		mipImagesRock.GetMetadata();
-
-	// GPUテクスチャリソースを生成
-	Microsoft::WRL::ComPtr<ID3D12Resource> textureResourceRock =
-		CreateTextureResource(
-			device.Get(),
-			metadataRock
-		);
-
-	// GPUへの転送命令を登録
-	// 転送完了までリソースを保持する
-	Microsoft::WRL::ComPtr<ID3D12Resource> intermediateResourceRock =
-		UploadTextureData(
-			textureResourceRock.Get(),
-			mipImagesRock,
-			device.Get(),
-			commandList
-		);
-
-
-
-	// 全テクスチャの転送命令を積んだ後にClose
-	hr = commandList->Close();
-	assert(SUCCEEDED(hr));
-
-	ID3D12CommandList* commandLists[] = {
-		commandList
-	};
-
-	commandQueue->ExecuteCommandLists(
-		1,
-		commandLists
-	);
-
-	// ==========================================
-	// SRV作成
-	// ==========================================
-
-	// metaDataを基にSRVの設定
-	D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-	srvDesc.Format = metadata.format;
-	srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-	srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;//2Dテクスチャ
-	srvDesc.Texture2D.MipLevels = UINT(metadata.mipLevels);
-
-	// meataDataCSRVO
-	D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc2{};
-	srvDesc2.Format = metadata2.format;
-	srvDesc2.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-	srvDesc2.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;//2Dテクスチャ
-	srvDesc2.Texture2D.MipLevels = UINT(metadata2.mipLevels);
-
-	// ==============================
-	// Utah Teapot用SRV設定
-	// ==============================
-	D3D12_SHADER_RESOURCE_VIEW_DESC srvDescTeapot{};
-
-	srvDescTeapot.Format =
-		metadataTeapot.format;
-
-	srvDescTeapot.Shader4ComponentMapping =
-		D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-
-	srvDescTeapot.ViewDimension =
-		D3D12_SRV_DIMENSION_TEXTURE2D;
-
-	srvDescTeapot.Texture2D.MipLevels =
-		static_cast<UINT>(
-			metadataTeapot.mipLevels
-			);
-
-	// ==============================
-	// Stanford Bunny用SRV設定
-	// ==============================
-	D3D12_SHADER_RESOURCE_VIEW_DESC
-		srvDescBunny{};
-
-	srvDescBunny.Format =
-		metadataBunny.format;
-
-	srvDescBunny.Shader4ComponentMapping =
-		D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-
-	srvDescBunny.ViewDimension =
-		D3D12_SRV_DIMENSION_TEXTURE2D;
-
-	srvDescBunny.Texture2D.MipLevels =
-		static_cast<UINT>(
-			metadataBunny.mipLevels
-			);
-
-
-	// ==============================
-	// Fence用SRV設定
-	// ==============================
-	D3D12_SHADER_RESOURCE_VIEW_DESC srvDescFence{};
-
-	srvDescFence.Format =
-		metadataFence.format;
-
-	srvDescFence.Shader4ComponentMapping =
-		D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-
-	srvDescFence.ViewDimension =
-		D3D12_SRV_DIMENSION_TEXTURE2D;
-
-	srvDescFence.Texture2D.MipLevels =
-		static_cast<UINT>(
-			metadataFence.mipLevels
-			);
-
-	// ==============================
-	// monsterBall用SRV設定
-	// ==============================
-	D3D12_SHADER_RESOURCE_VIEW_DESC
-		srvDescMonsterBall{};
-
-	srvDescMonsterBall.Format =
-		metadataMonsterBall.format;
-
-	srvDescMonsterBall.Shader4ComponentMapping =
-		D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-
-	srvDescMonsterBall.ViewDimension =
-		D3D12_SRV_DIMENSION_TEXTURE2D;
-
-	srvDescMonsterBall.Texture2D.MipLevels =
-		static_cast<UINT>(
-			metadataMonsterBall.mipLevels
-			);
-
-
-	// SRVを作成するDescriptor Heapの場所を決める
-	// 先頭はImGuiが使っているのでその次を使う
-	D3D12_CPU_DESCRIPTOR_HANDLE textureSrvHandleCPU =
-		GetCPUDescriptorHandle(
-			srvDescriptorheap,
-			descriptorSizeSRV,
-			1);
-
-	D3D12_GPU_DESCRIPTOR_HANDLE textureSrvHandleGPU =
-		GetGPUDescriptorHandle(
-			srvDescriptorheap,
-			descriptorSizeSRV,
-			1);
-
-	D3D12_CPU_DESCRIPTOR_HANDLE textureSrvHandleCPU2 =
-		GetCPUDescriptorHandle(
-			srvDescriptorheap,
-			descriptorSizeSRV,
-			2);
-
-	D3D12_GPU_DESCRIPTOR_HANDLE textureSrvHandleGPU2 =
-		GetGPUDescriptorHandle(
-			srvDescriptorheap,
-			descriptorSizeSRV,
-			2);
-	;
-
-	// ==============================
-	// Utah Teapot用SRVハンドル
-	// ==============================
-	D3D12_CPU_DESCRIPTOR_HANDLE
-		textureSrvHandleCPUTeapot =
-		GetCPUDescriptorHandle(
-			srvDescriptorheap,
-			descriptorSizeSRV,
-			3
-		);
-
-	D3D12_GPU_DESCRIPTOR_HANDLE
-		textureSrvHandleGPUTeapot =
-		GetGPUDescriptorHandle(
-			srvDescriptorheap,
-			descriptorSizeSRV,
-			3
-		);
-
-	// ==============================
-	// Stanford Bunny用SRVハンドル
-	// ==============================
-
-	D3D12_CPU_DESCRIPTOR_HANDLE
-		textureSrvHandleCPUBunny =
-		GetCPUDescriptorHandle(
-			srvDescriptorheap,
-			descriptorSizeSRV,
-			4
-		);
-
-	D3D12_GPU_DESCRIPTOR_HANDLE
-		textureSrvHandleGPUBunny =
-		GetGPUDescriptorHandle(
-			srvDescriptorheap,
-			descriptorSizeSRV,
-			4
-		);
-
-	// ==============================
-	// monsterBall用SRVハンドル
-	// ==============================
-	D3D12_CPU_DESCRIPTOR_HANDLE
-		textureSrvHandleCPUMonsterBall =
-		GetCPUDescriptorHandle(
-			srvDescriptorheap,
-			descriptorSizeSRV,
-			5
-		);
-
-	D3D12_GPU_DESCRIPTOR_HANDLE
-		textureSrvHandleGPUMonsterBall =
-		GetGPUDescriptorHandle(
-			srvDescriptorheap,
-			descriptorSizeSRV,
-			5
-		);
-
-	// ==============================
-	// Fence用SRVハンドル
-	// ==============================
-	D3D12_CPU_DESCRIPTOR_HANDLE
-		textureSrvHandleCPUFence =
-		GetCPUDescriptorHandle(
-			srvDescriptorheap,
-			descriptorSizeSRV,
-			6
-		);
-
-	D3D12_GPU_DESCRIPTOR_HANDLE
-		textureSrvHandleGPUFence =
-		GetGPUDescriptorHandle(
-			srvDescriptorheap,
-			descriptorSizeSRV,
-			6
-		);
-
-	// MaterialごとのSRV番号を設定
-	for (
-		MaterialData& material :
-		modelDataMultiMaterial.materials
-		) {
-		if (
-			material.textureFilePath.find(
-				"monsterBall.png"
-			) != std::string::npos
-			) {
-			material.textureIndex = 5;
-		}
-		else {
-			// uvChecker.png
-			material.textureIndex = 1;
-		}
+	constexpr uint32_t kImGuiSrvIndex = 0;
+	constexpr uint32_t kParticleInstancingSrvIndex = 7;
+
+	SrvManager srvManager;
+	if (!srvManager.Initialize(device.Get(), srvDescriptorheap.Get()) ||
+		!srvManager.Reserve(kImGuiSrvIndex) ||
+		!srvManager.Reserve(kParticleInstancingSrvIndex)) {
+		Log(logStream, "[SrvManager] Initialization failed.\n");
+		return -1;
 	}
 
-	// SRVの生成
-	// uvChecker
-	device->CreateShaderResourceView(
-		textureResource.Get(),
-		&srvDesc,
-		textureSrvHandleCPU
-	);
+	TextureManager textureManager;
+	if (!textureManager.Initialize(device.Get(), commandList, &srvManager)) {
+		Log(logStream, "[TextureManager] Initialization failed.\n");
+		return -1;
+	}
 
-	// Plane
-	device->CreateShaderResourceView(
-		textureResource2.Get(),
-		&srvDesc2,
-		textureSrvHandleCPU2
-	);
+	const auto loadTexture = [&](const std::string& path) {
+		const TextureHandle texture = textureManager.Load(path);
+		if (!IsValidTextureHandle(texture)) {
+			Log(logStream, "[TextureManager] Failed to load: " + path + "\n");
+		}
+		return texture;
+		};
 
-	// Utah Teapot
-	device->CreateShaderResourceView(
-		textureResourceTeapot.Get(),
-		&srvDescTeapot,
-		textureSrvHandleCPUTeapot
-	);
+	const TextureHandle checkerTexture = loadTexture("resources/uvChecker.png");
+	const TextureHandle planeTexture = loadTexture(modelDataPlane.material.textureFilePath);
+	const TextureHandle teapotTexture = loadTexture(modelDataTeapot.material.textureFilePath);
+	const TextureHandle bunnyTexture = loadTexture(modelDataBunny.material.textureFilePath);
+	const TextureHandle fenceTexture = loadTexture(modelDataFence.material.textureFilePath);
+	const TextureHandle monsterBallTexture = loadTexture("resources/monsterBall.png");
+	const TextureHandle blockTexture = loadTexture(modelDataBlock.material.textureFilePath);
+	const TextureHandle rockTexture = loadTexture(
+		"resources/Textures/Particles/RockBreak/rock_fragment_01.png");
 
-	// Stanford Bunny
-	device->CreateShaderResourceView(
-		textureResourceBunny.Get(),
-		&srvDescBunny,
-		textureSrvHandleCPUBunny
-	);
+	const TextureHandle requiredTextures[] = {
+		checkerTexture, planeTexture, teapotTexture, bunnyTexture,
+		fenceTexture, monsterBallTexture, blockTexture, rockTexture
+	};
+	if (!std::all_of(std::begin(requiredTextures), std::end(requiredTextures),
+		IsValidTextureHandle)) {
+		return -1;
+	}
 
-	// monsterBall
-	device->CreateShaderResourceView(
-		textureResourceMonsterBall.Get(),
-		&srvDescMonsterBall,
-		textureSrvHandleCPUMonsterBall
-	);
+	for (MaterialData& material : modelDataMultiMaterial.materials) {
+		const bool usesMonsterBall =
+			material.textureFilePath.find("monsterBall.png") != std::string::npos;
+		material.texture = usesMonsterBall ? monsterBallTexture : checkerTexture;
+	}
 
-	// Fence
-	device->CreateShaderResourceView(
-		textureResourceFence.Get(),
-		&srvDescFence,
-		textureSrvHandleCPUFence
-	);
+	hr = commandList->Close();
+	if (FAILED(hr)) {
+		Log(logStream, "[DirectX] Initial command list close failed.\n");
+		return -1;
+	}
 
-	// ========================================
-	// 破壊可能な岩モデル用SRV（番号9）
-	// 番号7はParticleインスタンシング、8は破片用
-	// ========================================
-	constexpr uint32_t kBlockTextureSrvIndex = 9;
-	D3D12_CPU_DESCRIPTOR_HANDLE textureSrvHandleCPUBlock =
-		GetCPUDescriptorHandle(srvDescriptorheap, descriptorSizeSRV,
-			kBlockTextureSrvIndex);
-	D3D12_GPU_DESCRIPTOR_HANDLE textureSrvHandleGPUBlock =
-		GetGPUDescriptorHandle(srvDescriptorheap, descriptorSizeSRV,
-			kBlockTextureSrvIndex);
-	D3D12_SHADER_RESOURCE_VIEW_DESC srvDescBlock{};
-	srvDescBlock.Format = metadataBlock.format;
-	srvDescBlock.Shader4ComponentMapping =
-		D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-	srvDescBlock.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-	srvDescBlock.Texture2D.MipLevels =
-		static_cast<UINT>(metadataBlock.mipLevels);
-	device->CreateShaderResourceView(textureResourceBlock.Get(),
-		&srvDescBlock, textureSrvHandleCPUBlock);
+	ID3D12CommandList* uploadLists[] = { commandList };
+	commandQueue->ExecuteCommandLists(1, uploadLists);
+	if (!dxCommon.SignalAndWait()) {
+		Log(logStream, "[DirectX] Initial GPU upload failed.\n");
+		return -1;
+	}
+	textureManager.ReleaseUploadResources();
 
-	// ========================================
-	// 岩破壊Particle用SRV
-	// ========================================
+	const auto textureSrvHandleGPU = textureManager.GetGPUHandle(checkerTexture);
+	const auto textureSrvHandleGPU2 = textureManager.GetGPUHandle(planeTexture);
+	const auto textureSrvHandleGPUTeapot = textureManager.GetGPUHandle(teapotTexture);
+	const auto textureSrvHandleGPUBunny = textureManager.GetGPUHandle(bunnyTexture);
+	const auto textureSrvHandleGPUFence = textureManager.GetGPUHandle(fenceTexture);
+	const auto textureSrvHandleGPUBlock = textureManager.GetGPUHandle(blockTexture);
+	const auto textureSrvHandleGPURock = textureManager.GetGPUHandle(rockTexture);
 
-	// SRV番号8を使用する
-	constexpr uint32_t kRockTextureSrvIndex = 8;
+	// 3枚とも同じTextureHandleを使い、座標と切り取り範囲を個別に持つ。
+	Sprite sprite;
+	Sprite sprite2;
+	Sprite sprite3;
+	if (!sprite.Initialize(device.Get(), &spriteCommon, textureManager, checkerTexture) ||
+		!sprite2.Initialize(device.Get(), &spriteCommon, textureManager, checkerTexture) ||
+		!sprite3.Initialize(device.Get(), &spriteCommon, textureManager, checkerTexture)) {
+		Log(logStream, "[Sprite] Initialization failed.\n");
+		return -1;
+	}
 
-	// CPU側DescriptorHandle
-	D3D12_CPU_DESCRIPTOR_HANDLE textureSrvHandleCPURock =
-		GetCPUDescriptorHandle(
-			srvDescriptorheap,
-			descriptorSizeSRV,
-			kRockTextureSrvIndex
-		);
+	sprite.SetPosition({ 0.0f, 0.0f });
+	sprite.SetSize({ 640.0f, 360.0f });
+	sprite.SetVisible(true);
 
-	// GPU側DescriptorHandle
-	D3D12_GPU_DESCRIPTOR_HANDLE textureSrvHandleGPURock =
-		GetGPUDescriptorHandle(
-			srvDescriptorheap,
-			descriptorSizeSRV,
-			kRockTextureSrvIndex
-		);
+	sprite2.SetPosition({ 680.0f, 240.0f });
+	sprite2.SetSize({ 300.0f, 200.0f });
+	sprite2.SetRotation(0.35f);
+	sprite2.SetColor({ 0.4f, 0.7f, 1.0f, 1.0f });
+	sprite2.SetAnchorPoint({ 0.5f, 0.5f });
+	sprite2.SetVisible(true);
 
-	// SRVの設定
-	D3D12_SHADER_RESOURCE_VIEW_DESC srvDescRock{};
+	sprite3.SetPosition({ 920.0f, 130.0f });
+	sprite3.SetSize({ 280.0f, 280.0f });
+	sprite3.SetColor({ 1.0f, 0.8f, 0.3f, 1.0f });
+	sprite3.SetVisible(true);
 
-	srvDescRock.Format = metadataRock.format;
-	srvDescRock.Shader4ComponentMapping =
-		D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-
-	srvDescRock.ViewDimension =
-		D3D12_SRV_DIMENSION_TEXTURE2D;
-
-	srvDescRock.Texture2D.MipLevels =
-		static_cast<UINT>(metadataRock.mipLevels);
-
-	// SRV生成
-	device->CreateShaderResourceView(
-		textureResourceRock.Get(),
-		&srvDescRock,
-		textureSrvHandleCPURock
-	);
+	const Vector2 checkerSize = sprite3.GetTextureSize();
+	const Vector2 initialCropOrigin = { 0.0f, 0.0f };
+	const Vector2 initialCropSize = { checkerSize.x * 0.5f, checkerSize.y * 0.5f };
+	sprite3.SetTextureRect(initialCropOrigin, initialCropSize);
 
 	// ==========================================
 	// ParticleManager初期化
@@ -3508,8 +2804,8 @@ int WINAPI WinMain(
 	particleInfo.device = device.Get();
 
 	particleInfo.srvHeap = srvDescriptorheap.Get();
-	particleInfo.srvDescriptorSize = descriptorSizeSRV;
-	particleInfo.instancingSrvIndex = 7;
+	particleInfo.srvDescriptorSize = srvManager.GetDescriptorSize();
+	particleInfo.instancingSrvIndex = kParticleInstancingSrvIndex;
 
 	particleInfo.maxInstanceCount = 1000;
 
@@ -3575,18 +2871,11 @@ int WINAPI WinMain(
 		dxCommon.GetBackBufferCount(),
 		dxCommon.GetRTVFormat(),
 		srvDescriptorheap.Get(),
-		srvDescriptorheap->GetCPUDescriptorHandleForHeapStart(),
-		srvDescriptorheap->GetGPUDescriptorHandleForHeapStart());
+		srvManager.GetCPUHandle(kImGuiSrvIndex),
+		srvManager.GetGPUHandle(kImGuiSrvIndex));
 	ImGuiIO& io = ImGui::GetIO();
 	io.Fonts->Build();
 #endif
-
-	// ==========================================
-	// 初期テクスチャ転送コマンドを実行
-	// ==========================================
-
-	// テクスチャアップロードの完了を待機
-	assert(dxCommon.SignalAndWait());
 
 	// ==========================================
 	// XAudio2の初期化
@@ -3707,19 +2996,6 @@ int WINAPI WinMain(
 		{0.0f, 7.0f, -7.0f}
 	};
 
-	Transform transformSprite{
-		{1.0f, 1.0f, 1.0f },
-		{0.0f, 0.0f, 0.0f },
-		{0.0f, 0.0f, 0.0f}
-	};
-
-	Transform uvTransformSprite{
-	{1.0f, 1.0f, 1.0f},
-	{0.0f, 0.0f, 0.0f},
-	{0.0f, 0.0f, 0.0f}
-	};
-
-
 	bool useModelTexture = false;
 
 	// ==============================
@@ -3740,7 +3016,6 @@ int WINAPI WinMain(
 	bool isDrawPlane = false;
 	bool isDrawSphere = false;
 	bool isDrawTeapot = false;
-	bool isDrawSprite = false;
 	bool isDrawBunny = false;
 	bool isDrawMultiMesh = false;
 	bool isDrawMultiMaterial = false;
@@ -3868,13 +3143,7 @@ int WINAPI WinMain(
 			break;
 		}
 
-		// 描画用のDescriptor Heap の設定
-		ID3D12DescriptorHeap* descriptorHeaps[] = {
-			srvDescriptorheap.Get()
-		};
-
-		commandList->SetDescriptorHeaps(1, descriptorHeaps);
-
+		srvManager.PreDraw(commandList);
 
 		// ==========================================
 		// ImGui開始
@@ -3938,8 +3207,14 @@ int WINAPI WinMain(
 		ImGui::Checkbox("Draw MultiMaterial", &isDrawMultiMaterial);
 		ImGui::Checkbox("Draw Suzanne", &isDrawSuzanne);
 		ImGui::Checkbox("Draw Sphere", &isDrawSphere);
-		ImGui::Checkbox("Draw Sprite", &isDrawSprite);
-		ImGui::Checkbox("Draw Fence", &isDrawFence);
+		// ========================================
+		// Spriteの表示・非表示
+		// ========================================
+		bool spriteVisible = sprite.IsVisible();
+
+		if (ImGui::Checkbox("Draw Sprite", &spriteVisible)) {
+			sprite.SetVisible(spriteVisible);
+		}
 
 		// ==============================
 		// MultiMesh操作
@@ -4310,38 +3585,368 @@ int WINAPI WinMain(
 
 
 		// ===== uvTransform操作 =====
-		ImGui::Separator();
-		ImGui::Text("uvTransform Sprite");
-		// ==============================
-		// Sprite本体の操作
-		// ==============================
+
+
+		// ========================================
+		// Sprite Settings
+		// ========================================
 		if (ImGui::CollapsingHeader(
-			"Sprite Transform",
+			"Sprite Settings",
 			ImGuiTreeNodeFlags_DefaultOpen
 		)) {
-			ImGui::DragFloat3(
-				"Sprite Translate",
-				&transformSprite.translate.x,
+
+			// ========================================
+			// 操作対象の選択
+			// ========================================
+			static int selectedSpriteIndex = 2;
+			ImGui::Text("Cached textures: %zu", textureManager.GetTextureCount());
+
+			const char* spriteNames[] = {
+				"Sprite 1",
+				"Sprite 2",
+				"Sprite 3"
+			};
+
+			Sprite* sprites[] = {
+				&sprite,
+				&sprite2,
+				&sprite3
+			};
+
+			ImGui::Combo(
+				"Target Sprite",
+				&selectedSpriteIndex,
+				spriteNames,
+				IM_ARRAYSIZE(spriteNames)
+			);
+
+			// 選択中のSprite
+			Sprite* targetSprite = sprites[selectedSpriteIndex];
+
+			ImGui::Separator();
+
+			// ========================================
+			// 表示・非表示
+			// ========================================
+			bool visible = targetSprite->IsVisible();
+
+			if (ImGui::Checkbox("Draw Sprite", &visible)) {
+				targetSprite->SetVisible(visible);
+			}
+
+			// ========================================
+			// 座標
+			// ========================================
+			Vector2 position = targetSprite->GetPosition();
+
+			if (ImGui::DragFloat2(
+				"Position",
+				&position.x,
 				1.0f
-			);
+			)) {
+				targetSprite->SetPosition(position);
+			}
 
-			ImGui::DragFloat3(
-				"Sprite Scale",
-				&transformSprite.scale.x,
+			// ========================================
+			// サイズ
+			// ========================================
+			Vector2 size = targetSprite->GetSize();
+
+			if (ImGui::DragFloat2(
+				"Size",
+				&size.x,
+				1.0f,
+				1.0f,
+				2000.0f
+			)) {
+				targetSprite->SetSize(size);
+			}
+
+			// ========================================
+			// 回転
+			// ========================================
+			float rotation = targetSprite->GetRotation();
+
+			if (ImGui::SliderAngle(
+				"Rotation",
+				&rotation
+			)) {
+				targetSprite->SetRotation(rotation);
+			}
+
+			// ========================================
+			// アンカーポイント
+			// ========================================
+			Vector2 anchorPoint = targetSprite->GetAnchorPoint();
+
+			if (ImGui::DragFloat2(
+				"Anchor Point",
+				&anchorPoint.x,
 				0.01f,
+				0.0f,
+				1.0f
+			)) {
+				targetSprite->SetAnchorPoint(anchorPoint);
+			}
+
+			// ========================================
+			// 色
+			// ========================================
+			Vector4 color = targetSprite->GetColor();
+
+			if (ImGui::ColorEdit4(
+				"Color",
+				&color.x
+			)) {
+				targetSprite->SetColor(color);
+			}
+
+			ImGui::Separator();
+
+			// ========================================
+			// UV Translate
+			// ========================================
+			Vector2 uvTranslate = targetSprite->GetUVTranslate();
+
+			if (ImGui::DragFloat2(
+				"UV Translate",
+				&uvTranslate.x,
 				0.01f,
+				-10.0f,
 				10.0f
-			);
+			)) {
+				targetSprite->SetUVTranslate(uvTranslate);
+			}
 
-			ImGui::SliderAngle(
-				"Sprite Rotate Z",
-				&transformSprite.rotate.z
-			);
+			// ========================================
+			// UV Scale
+			// ========================================
+			Vector2 uvScale = targetSprite->GetUVScale();
+
+			if (ImGui::DragFloat2(
+				"UV Scale",
+				&uvScale.x,
+				0.01f,
+				0.0f,
+				10.0f
+			)) {
+				targetSprite->SetUVScale(uvScale);
+			}
+
+			// ========================================
+			// UV Rotation
+			// ========================================
+			float uvRotation = targetSprite->GetUVRotation();
+
+			if (ImGui::SliderAngle(
+				"UV Rotation",
+				&uvRotation
+			)) {
+				targetSprite->SetUVRotation(uvRotation);
+			}
+
+			ImGui::Separator();
+
+
+			// ========================================
+			// Texture Rect Settings
+			// ========================================
+			ImGui::Separator();
+
+			if (ImGui::TreeNode("Texture Rect Settings")) {
+
+				// 元のテクスチャサイズを取得
+				const Vector2 textureSize =
+					targetSprite->GetTextureSize();
+
+				ImGui::Text(
+					"Texture Size: %.0f x %.0f",
+					textureSize.x,
+					textureSize.y
+				);
+
+				// テクスチャサイズが有効な場合
+				if (textureSize.x >= 1.0f &&
+					textureSize.y >= 1.0f) {
+
+					// 切り抜きの有効・無効
+					bool useTextureRect =
+						targetSprite->IsTextureRectEnabled();
+
+					if (ImGui::Checkbox(
+						"Use Texture Rect",
+						&useTextureRect
+					)) {
+
+						if (useTextureRect) {
+
+							// 初期状態では画像全体を指定
+							targetSprite->SetTextureRect(
+								{ 0.0f, 0.0f },
+								textureSize
+							);
+
+						}
+						else {
+
+							targetSprite->ResetTextureRect();
+						}
+					}
+
+					// 切り抜きが有効な場合
+					if (useTextureRect) {
+
+						Vector2 leftTop =
+							targetSprite->GetTextureLeftTop();
+
+						Vector2 rectSize =
+							targetSprite->GetTextureRectSize();
+
+						bool changed = false;
+
+						// ========================================
+						// 切り抜き開始座標
+						// ========================================
+						if (ImGui::DragFloat2(
+							"Rect Left Top",
+							&leftTop.x,
+							1.0f
+						)) {
+							changed = true;
+						}
+
+						// ========================================
+						// 切り抜きサイズ
+						// ========================================
+						if (ImGui::DragFloat2(
+							"Rect Size",
+							&rectSize.x,
+							1.0f
+						)) {
+							changed = true;
+						}
+
+						// ========================================
+						// 切り抜き範囲の制限
+						// ========================================
+						leftTop.x = std::clamp(
+							leftTop.x,
+							0.0f,
+							textureSize.x - 1.0f
+						);
+
+						leftTop.y = std::clamp(
+							leftTop.y,
+							0.0f,
+							textureSize.y - 1.0f
+						);
+
+						rectSize.x = std::clamp(
+							rectSize.x,
+							1.0f,
+							textureSize.x - leftTop.x
+						);
+
+						rectSize.y = std::clamp(
+							rectSize.y,
+							1.0f,
+							textureSize.y - leftTop.y
+						);
+
+						// 設定の反映
+						if (changed) {
+
+							targetSprite->SetTextureRect(
+								leftTop,
+								rectSize
+							);
+						}
+
+						// ========================================
+						// UV座標の確認
+						// ========================================
+						ImGui::Text(
+							"UV Left Top: %.3f, %.3f",
+							leftTop.x / textureSize.x,
+							leftTop.y / textureSize.y
+						);
+
+						ImGui::Text(
+							"UV Right Bottom: %.3f, %.3f",
+							(leftTop.x + rectSize.x) / textureSize.x,
+							(leftTop.y + rectSize.y) / textureSize.y
+						);
+					}
+
+					// ========================================
+					// 切り抜き設定のリセット
+					// ========================================
+					if (ImGui::Button("Reset Texture Rect")) {
+						targetSprite->ResetTextureRect();
+					}
+
+				}
+				else {
+
+					ImGui::Text("Invalid Texture Size");
+				}
+
+				ImGui::TreePop();
+			}
+
+
+			// ========================================
+			// 選択中のSpriteの設定をリセット
+			// ========================================
+			if (ImGui::Button("Reset Selected Sprite")) {
+
+				targetSprite->SetVisible(true);
+
+				switch (selectedSpriteIndex) {
+
+				case 0:
+					targetSprite->SetPosition({ 0.0f, 0.0f });
+					targetSprite->SetSize({ 640.0f, 360.0f });
+					targetSprite->SetRotation(0.0f);
+					targetSprite->SetAnchorPoint({ 0.0f, 0.0f });
+					targetSprite->SetColor({
+						1.0f, 1.0f, 1.0f, 1.0f
+						});
+					break;
+
+				case 1:
+					targetSprite->SetPosition({ 680.0f, 240.0f });
+					targetSprite->SetSize({ 300.0f, 200.0f });
+					targetSprite->SetRotation(0.35f);
+					targetSprite->SetAnchorPoint({ 0.5f, 0.5f });
+					targetSprite->SetColor({
+						0.4f, 0.7f, 1.0f, 1.0f
+						});
+					break;
+
+				case 2:
+					targetSprite->SetPosition({ 920.0f, 130.0f });
+					targetSprite->SetSize({ 280.0f, 280.0f });
+					targetSprite->SetRotation(0.0f);
+					targetSprite->SetAnchorPoint({ 0.0f, 0.0f });
+					targetSprite->SetColor({
+						1.0f, 0.8f, 0.3f, 1.0f
+						});
+					break;
+				}
+
+				// 共通のUV初期設定
+				targetSprite->SetUVTranslate({ 0.0f, 0.0f });
+				targetSprite->SetUVScale({ 1.0f, 1.0f });
+				targetSprite->SetUVRotation(0.0f);
+				if (targetSprite == &sprite3) {
+					targetSprite->SetTextureRect(initialCropOrigin, initialCropSize);
+				}
+				else {
+					targetSprite->ResetTextureRect();
+				}
+			}
 		}
-
-		ImGui::DragFloat2("uvTransform Translate", &uvTransformSprite.translate.x, 0.01f, -10.0f, 10.0f);
-		ImGui::DragFloat2("uvTransform Scale", &uvTransformSprite.scale.x, 0.01f, 0.0f, 10.0f);
-		ImGui::SliderAngle("UVRotate", &uvTransformSprite.rotate.z);
 
 		// ===== デバッグカメラ操作 =====
 		ImGui::Separator();
@@ -4615,6 +4220,35 @@ int WINAPI WinMain(
 		ImGui::Render();
 
 #endif
+		// ========================================
+		// Spriteの更新処理
+		// ========================================
+
+		// 画面サイズ
+		const float spriteScreenWidth =
+			static_cast<float>(kClientWidth);
+
+		const float spriteScreenHeight =
+			static_cast<float>(kClientHeight);
+
+		// Sprite1の更新
+		sprite.Update(
+			spriteScreenWidth,
+			spriteScreenHeight
+		);
+
+		// Sprite2の更新
+		sprite2.Update(
+			spriteScreenWidth,
+			spriteScreenHeight
+		);
+
+		// Sprite3の更新
+		sprite3.Update(
+			spriteScreenWidth,
+			spriteScreenHeight
+		);
+
 		// ==============================
 		// Material更新
 		// ==============================
@@ -4624,34 +4258,6 @@ int WINAPI WinMain(
 		// Suzanne専用Material更新
 		materialDataSuzanne->color = suzanneColor;
 		materialDataSuzanne->lightingType = lightingType;
-
-		// ==============================
-		// SpriteのUVTransform更新
-		// ==============================
-		Matrix4x4 uvTransformMatrixSprite =
-			Matrix::MakeScaleMatrix(
-				uvTransformSprite.scale
-			);
-
-		uvTransformMatrixSprite =
-			Matrix::Multiply(
-				uvTransformMatrixSprite,
-				Matrix::MakeRotateZMatrix(
-					uvTransformSprite.rotate.z
-				)
-			);
-
-		uvTransformMatrixSprite =
-			Matrix::Multiply(
-				uvTransformMatrixSprite,
-				Matrix::MakeTranslateMatrix(
-					uvTransformSprite.translate
-				)
-			);
-
-		// Sprite専用Materialへ毎フレーム反映
-		materialDataSprite->uvTransform =
-			uvTransformMatrixSprite;
 
 		// ==============================
 		// Plane World行列
@@ -4894,23 +4500,15 @@ int WINAPI WinMain(
 		wvpDataFence->World =
 			worldMatrixFence;
 
-
-		//Sprite用のWorldViewProjectionMatrixを作る
-		Matrix4x4 worldMatrixSprite = Matrix::MakeAffineMatrix(transformSprite.scale, transformSprite.rotate, transformSprite.translate);
-		Matrix4x4 ViewMatrixSprite = Matrix::MakeIdentity4x4();
-		Matrix4x4 projectionMatrixSprite = Matrix::MakeOrthographicMatrix(0.0f, 0.0f, float(kClientWidth), float(kClientHeight), 0.0f, 100.0f);
-		Matrix4x4 worldViewProjectionMatrixSprite = Matrix::Multiply(worldMatrixSprite, Matrix::Multiply(ViewMatrixSprite, projectionMatrixSprite));
-		*transformationMatrixDataSprite = worldViewProjectionMatrixSprite;
-
-
 		//三角形の描画
 		commandList->RSSetViewports(1, &viewport);			// ビューポートの設定
 		commandList->RSSetScissorRects(1, &scissorRect);	// シザリング矩形の設定
 		//RootSignatureとPSOに設定してるけど別途設定が必要
 		commandList->SetGraphicsRootSignature(rootSignature.Get()); // RootSignatureの設定
 		commandList->SetPipelineState(graphicsPipelineState); // PSOの設定
-		commandList->IASetVertexBuffers(0, 1, &vertexBufferViewSphere);			// 頂点バッファビューの設定
-		commandList->IASetIndexBuffer(&indexBufferViewSprite); //IBVを設定
+		commandList->IASetVertexBuffers(0, 1, &vertexBufferViewSphere);// 頂点バッファビューの設定
+		// インデックスを使用しない描画
+		commandList->IASetIndexBuffer(nullptr);
 		//形状を設定。PSOに設定しているものとはまた別。同じものを設定すると考えておけばいい
 		commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST); // トポロジの設定
 		//マテリアルCBufferの場所を設定
@@ -5284,17 +4882,7 @@ int WINAPI WinMain(
 						mesh.materialIndex
 					];
 
-				D3D12_GPU_DESCRIPTOR_HANDLE
-					textureHandle{};
-
-				if (material.textureIndex == 5) {
-					textureHandle =
-						textureSrvHandleGPUMonsterBall;
-				}
-				else {
-					textureHandle =
-						textureSrvHandleGPU;
-				}
+				const auto textureHandle = textureManager.GetGPUHandle(material.texture);
 
 				commandList->
 					SetGraphicsRootDescriptorTable(
@@ -5379,75 +4967,33 @@ int WINAPI WinMain(
 
 
 
-		// ==========================================
-		// スプライト描画
-		// ==========================================
-		if (isDrawSprite) {
+		// ========================================
+		// Sprite描画
+		// ========================================
 
-			// Spriteで使用する通常モデル用設定へ確実に戻す
-			commandList->SetGraphicsRootSignature(
-				rootSignature.Get()
-			);
+		// 共通のライトリソース
+		const D3D12_GPU_VIRTUAL_ADDRESS spriteLightAddress =
+			directionalLightResource->GetGPUVirtualAddress();
 
-			commandList->SetPipelineState(
-				graphicsPipelineState
-			);
+		// Sprite1の描画
+		sprite.Draw(
+			commandList,
+			spriteLightAddress
+		);
 
-			commandList->IASetPrimitiveTopology(
-				D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST
-			);
+		// Sprite2の描画
+		sprite2.Draw(
+			commandList,
+			spriteLightAddress
+		);
 
-			// Sprite用VertexBuffer
-			commandList->IASetVertexBuffers(
-				0,
-				1,
-				&vertexBufferViewSprite
-			);
+		// Sprite3の描画
+		sprite3.Draw(
+			commandList,
+			spriteLightAddress
+		);
 
-			// Sprite用IndexBuffer
-			commandList->IASetIndexBuffer(
-				&indexBufferViewSprite
-			);
 
-			// RootParameter[0]
-			// Sprite用Material
-			commandList->SetGraphicsRootConstantBufferView(
-				0,
-				materialResourceSprite->GetGPUVirtualAddress()
-			);
-
-			// RootParameter[1]
-			// Sprite用WVP
-			commandList->SetGraphicsRootConstantBufferView(
-				1,
-				transformationMatrixResourceSprite->
-				GetGPUVirtualAddress()
-			);
-
-			// RootParameter[2]
-			// Sprite用Texture
-			commandList->SetGraphicsRootDescriptorTable(
-				2,
-				textureSrvHandleGPU
-			);
-
-			// RootParameter[3]
-			// 通常RootSignatureにはDirectionalLightが必要
-			// SpriteではlightingTypeがkNoneなので実際の計算には使わない
-			commandList->SetGraphicsRootConstantBufferView(
-				3,
-				directionalLightResource->
-				GetGPUVirtualAddress()
-			);
-
-			commandList->DrawIndexedInstanced(
-				6,
-				1,
-				0,
-				0,
-				0
-			);
-		}
 
 #ifdef USE_IMGUI
 		// 実際のcommandListのImGuiの描画コマンドを積む
@@ -5466,8 +5012,20 @@ int WINAPI WinMain(
 	}
 
 
-	// GPUの描画完了を待つ
-	assert(dxCommon.WaitForGPU());
+	// GPUの処理完了を待機する
+	const bool finalGpuCompleted =
+		dxCommon.WaitForGPU();
+
+	assert(finalGpuCompleted);
+
+	if (!finalGpuCompleted) {
+
+		OutputDebugStringA(
+			"[DirectX] Final GPU wait failed.\n"
+		);
+
+		return -1;
+	}
 
 	// ==============================
 	// GPU終了待機
@@ -5492,6 +5050,8 @@ int WINAPI WinMain(
 
 	// FenceEventはDirectXCommon::Finalize()で解放
 
+	textureManager.Finalize();
+	srvManager.Finalize();
 	Log(logStream, "Application End");
 	dxCommon.Finalize();
 

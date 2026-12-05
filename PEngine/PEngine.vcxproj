@@ -80,7 +80,7 @@
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
       <TreatWarningAsError>true</TreatWarningAsError>
-      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)Engine\Math;$(ProjectDir)Engine\Core\Time;$(ProjectDir)Engine\Platform\Windows;$(ProjectDir)Engine\Platform\Input;$(ProjectDir)Engine\Graphics\DirectX;$(ProjectDir)Engine\Graphics\Camera;$(ProjectDir)Engine\Renderer\Particle;$(ProjectDir)Editor\Particle;$(ProjectDir)externals\imgui;$(ProjectDir)externals\DirectXTex;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)Engine\Math;$(ProjectDir)Engine\Core\Time;$(ProjectDir)Engine\Platform\Windows;$(ProjectDir)Engine\Platform\Input;$(ProjectDir)Engine\Graphics\DirectX;$(ProjectDir)Engine\Graphics\Camera;$(ProjectDir)Engine\Graphics\Common;$(ProjectDir)Engine\Graphics\Resource;$(ProjectDir)Engine\Graphics\Texture;$(ProjectDir)Engine\Renderer\Particle;$(ProjectDir)Engine\Renderer\Sprite;$(ProjectDir)Editor\Particle;$(ProjectDir)externals\imgui;$(ProjectDir)externals\DirectXTex;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -108,7 +108,7 @@ copy "$(windowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxil.dll" "$(TargetDir)dx
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
-      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)Engine\Math;$(ProjectDir)Engine\Core\Time;$(ProjectDir)Engine\Platform\Windows;$(ProjectDir)Engine\Platform\Input;$(ProjectDir)Engine\Graphics\DirectX;$(ProjectDir)Engine\Graphics\Camera;$(ProjectDir)Engine\Renderer\Particle;$(ProjectDir)Editor\Particle;$(ProjectDir)externals\imgui;$(ProjectDir)externals\DirectXTex;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)Engine\Math;$(ProjectDir)Engine\Core\Time;$(ProjectDir)Engine\Platform\Windows;$(ProjectDir)Engine\Platform\Input;$(ProjectDir)Engine\Graphics\DirectX;$(ProjectDir)Engine\Graphics\Camera;$(ProjectDir)Engine\Graphics\Common;$(ProjectDir)Engine\Graphics\Resource;$(ProjectDir)Engine\Graphics\Texture;$(ProjectDir)Engine\Renderer\Particle;$(ProjectDir)Engine\Renderer\Sprite;$(ProjectDir)Editor\Particle;$(ProjectDir)externals\imgui;$(ProjectDir)externals\DirectXTex;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -132,7 +132,7 @@ copy "$(windowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxil.dll" "$(TargetDir)dx
       <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
       <Optimization>Disabled</Optimization>
       <WholeProgramOptimization>false</WholeProgramOptimization>
-      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)Engine\Math;$(ProjectDir)Engine\Core\Time;$(ProjectDir)Engine\Platform\Windows;$(ProjectDir)Engine\Platform\Input;$(ProjectDir)Engine\Graphics\DirectX;$(ProjectDir)Engine\Graphics\Camera;$(ProjectDir)Engine\Renderer\Particle;$(ProjectDir)Editor\Particle;$(ProjectDir)externals\imgui;$(ProjectDir)externals\DirectXTex;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)Engine\Math;$(ProjectDir)Engine\Core\Time;$(ProjectDir)Engine\Platform\Windows;$(ProjectDir)Engine\Platform\Input;$(ProjectDir)Engine\Graphics\DirectX;$(ProjectDir)Engine\Graphics\Camera;$(ProjectDir)Engine\Graphics\Common;$(ProjectDir)Engine\Graphics\Resource;$(ProjectDir)Engine\Graphics\Texture;$(ProjectDir)Engine\Renderer\Particle;$(ProjectDir)Engine\Renderer\Sprite;$(ProjectDir)Editor\Particle;$(ProjectDir)externals\imgui;$(ProjectDir)externals\DirectXTex;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -172,8 +172,11 @@ copy "$(windowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxil.dll" "$(TargetDir)dx
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</ExcludedFromBuild>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Development|x64'">true</ExcludedFromBuild>
     </ClCompile>
+    <ClCompile Include="Engine\Graphics\Resource\BufferFactory.cpp" />
     <ClCompile Include="Engine\Graphics\Camera\DebugCamera.cpp" />
     <ClCompile Include="Engine\Graphics\DirectX\DirectXCommon.cpp" />
+    <ClCompile Include="Engine\Graphics\Texture\TextureLoaderResource.cpp" />
+    <ClCompile Include="Engine\Graphics\Texture\TextureLoaderUpload.cpp" />
     <ClCompile Include="Engine\Platform\Input\Input.cpp" />
     <ClCompile Include="Application\main.cpp">
       <PreprocessorDefinitions Condition="'$(Configuration)|$(Platform)'=='Development|x64'">WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
@@ -182,6 +185,13 @@ copy "$(windowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxil.dll" "$(TargetDir)dx
     <ClCompile Include="Editor\Particle\ParticleEditor.cpp" />
     <ClCompile Include="Engine\Renderer\Particle\ParticleManager.cpp" />
     <ClCompile Include="Engine\Platform\Windows\WinApp.cpp" />
+    <ClCompile Include="Engine\Renderer\Sprite\SpriteCommon.cpp" />
+    <ClCompile Include="Engine\Renderer\Sprite\Sprite.cpp" />
+    <ClCompile Include="Engine\Renderer\Sprite\SpriteResource.cpp" />
+    <ClCompile Include="Engine\Renderer\Sprite\SpriteUpdate.cpp" />
+    <ClCompile Include="Engine\Graphics\Descriptor\SrvManager.cpp" />
+    <ClCompile Include="Engine\Graphics\Texture\TextureLoader.cpp" />
+    <ClCompile Include="Engine\Graphics\Texture\TextureManager.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include=".editorconfig" />
@@ -233,15 +243,25 @@ copy "$(windowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxil.dll" "$(TargetDir)dx
     <ClInclude Include="..\externals\imgui\imstb_rectpack.h" />
     <ClInclude Include="..\externals\imgui\imstb_textedit.h" />
     <ClInclude Include="..\externals\imgui\imstb_truetype.h" />
+    <ClInclude Include="Engine\Graphics\Resource\BufferFactory.h" />
     <ClInclude Include="Engine\Graphics\Camera\DebugCamera.h" />
+    <ClInclude Include="Engine\Graphics\Common\GraphicsTypes.h" />
     <ClInclude Include="Engine\Graphics\DirectX\DirectXCommon.h" />
     <ClInclude Include="Engine\Core\Time\FrameRateController.h" />
+    <ClInclude Include="Engine\Graphics\Texture\TextureData.h" />
+    <ClInclude Include="Engine\Graphics\Texture\TextureHandle.h" />
+    <ClInclude Include="Engine\Math\Transform.h" />
     <ClInclude Include="Engine\Platform\Input\Input.h" />
     <ClInclude Include="Engine\Math\Matrix.h" />
     <ClInclude Include="Engine\Renderer\Particle\ParticleData.h" />
     <ClInclude Include="Editor\Particle\ParticleEditor.h" />
     <ClInclude Include="Engine\Renderer\Particle\ParticleManager.h" />
     <ClInclude Include="Engine\Platform\Windows\WinApp.h" />
+    <ClInclude Include="Engine\Renderer\Sprite\SpriteCommon.h" />
+    <ClInclude Include="Engine\Renderer\Sprite\Sprite.h" />
+    <ClInclude Include="Engine\Graphics\Descriptor\SrvManager.h" />
+    <ClInclude Include="Engine\Graphics\Texture\TextureLoader.h" />
+    <ClInclude Include="Engine\Graphics\Texture\TextureManager.h" />
   </ItemGroup>
   <ItemGroup>
     <Text Include="..\externals\imgui\LICENSE.txt" />
