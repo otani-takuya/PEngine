@@ -99,6 +99,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
 #include "BufferFactory.h"
 #include "Engine/Graphics/Descriptor/SrvManager.h"
 #include "TextureManager.h"
+#include "Engine/Graphics/Model/ModelManager.h"
 
 // ==============================
 // PEngine - Renderer
@@ -107,6 +108,8 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
 #include "ParticleManager.h"
 #include "SpriteCommon.h"
 #include "Sprite.h"
+#include "Engine/Renderer/Object3d/Object3dCommon.h"
+#include "Engine/Renderer/Object3d/Object3d.h"
 
 // ==============================
 // PEngine - Editor
@@ -126,43 +129,6 @@ DebugCamera* gDebugCamera = nullptr;
 const uint32_t kSubdivision = 16;
 const uint32_t kVertexCount = kSubdivision * kSubdivision * 6;
 const float pi = 3.1415926535f;
-
-struct MaterialData {
-	std::string name;
-	std::string textureFilePath;
-
-	TextureHandle texture = kInvalidTextureHandle;
-};
-
-// ==============================
-// 1つのMeshが持つデータ
-// Meshごとに独立したVertexBufferを持つ
-// ==============================
-struct MeshData {
-	std::string name;
-	std::vector<VertexData> vertices;
-
-	// OBJのusemtlで指定されたMaterial
-	std::string materialName;
-	uint32_t materialIndex = 0;
-
-	Microsoft::WRL::ComPtr<ID3D12Resource> vertexResource = nullptr;
-	D3D12_VERTEX_BUFFER_VIEW vertexBufferView{};
-};
-
-struct ModelData {
-	// 従来の単一Mesh描画との互換用
-	std::vector<VertexData> vertices;
-
-	// MultiMesh用
-	std::vector<MeshData> meshes;
-
-	// 従来モデルとの互換用
-	MaterialData material;
-
-	// MultiMaterial用
-	std::vector<MaterialData> materials;
-};
 
 struct D3D12ResourceLeakChecker {
 	~D3D12ResourceLeakChecker() {
@@ -494,443 +460,6 @@ Microsoft::WRL::ComPtr<ID3D12Resource> CreateDepthStencilTextureResource(
 
 	return resource;
 }
-
-// ==============================
-// MTLファイル読み込み
-// newmtlごとにMaterialを分割する
-// ==============================
-std::vector<MaterialData> LoadMaterialTemplateFile(
-	const std::string& directoryPath,
-	const std::string& filename
-) {
-	std::vector<MaterialData> materials;
-
-	std::ifstream file(directoryPath + "/" + filename);
-	assert(file.is_open());
-
-	MaterialData currentMaterial{};
-	bool hasMaterial = false;
-
-	std::string line;
-
-	while (std::getline(file, line)) {
-		std::istringstream s(line);
-
-		std::string identifier;
-		s >> identifier;
-
-		if (identifier.empty() || identifier[0] == '#') {
-			continue;
-		}
-
-		if (identifier == "newmtl") {
-			if (hasMaterial) {
-				materials.push_back(currentMaterial);
-			}
-
-			currentMaterial = MaterialData{};
-			s >> currentMaterial.name;
-			hasMaterial = true;
-		}
-		else if (identifier == "map_Kd") {
-			std::string textureFilename;
-			s >> textureFilename;
-
-			currentMaterial.textureFilePath =
-				directoryPath + "/" + textureFilename;
-		}
-	}
-
-	if (hasMaterial) {
-		materials.push_back(currentMaterial);
-	}
-
-	return materials;
-}
-
-// ==============================
-// Material名から配列番号を検索
-// ==============================
-uint32_t FindMaterialIndex(
-	const ModelData& modelData,
-	const std::string& materialName
-) {
-	for (
-		uint32_t i = 0;
-		i < static_cast<uint32_t>(modelData.materials.size());
-		++i
-		) {
-		if (modelData.materials[i].name == materialName) {
-			return i;
-		}
-	}
-
-	return 0;
-}
-
-ModelData LoadObjectFile(
-	const std::string& directoryPath,
-	const std::string& filename
-) {
-	ModelData modelData;
-
-	std::vector<Vector4> positions;
-	std::vector<Vector3> normals;
-	std::vector<Vector2> texcoords;
-
-	MeshData currentMesh;
-	bool hasCurrentMesh = false;
-	std::string currentMaterialName;
-
-	std::ifstream file(directoryPath + "/" + filename);
-	assert(file.is_open());
-
-	auto ToArrayIndex = [](int32_t objIndex, size_t arraySize) -> size_t {
-		if (objIndex > 0) {
-			return static_cast<size_t>(objIndex - 1);
-		}
-
-		return static_cast<size_t>(
-			static_cast<int64_t>(arraySize) + objIndex
-			);
-		};
-
-	auto PushCurrentMesh = [&]() {
-		if (hasCurrentMesh && !currentMesh.vertices.empty()) {
-			if (currentMesh.materialName.empty()) {
-				currentMesh.materialName = currentMaterialName;
-			}
-
-			modelData.meshes.push_back(std::move(currentMesh));
-			currentMesh = MeshData{};
-		}
-		};
-
-	std::string line;
-
-	while (std::getline(file, line)) {
-		std::istringstream s(line);
-
-		std::string identifier;
-		s >> identifier;
-
-		if (identifier.empty() || identifier[0] == '#') {
-			continue;
-		}
-
-		if (identifier == "o" || identifier == "g") {
-			PushCurrentMesh();
-
-			currentMesh = MeshData{};
-			s >> currentMesh.name;
-
-			if (currentMesh.name.empty()) {
-				currentMesh.name =
-					"Mesh" + std::to_string(modelData.meshes.size());
-			}
-
-			currentMaterialName.clear();
-			hasCurrentMesh = true;
-		}
-		else if (identifier == "usemtl") {
-			std::string nextMaterialName;
-			s >> nextMaterialName;
-
-			// 同じo/gの途中でMaterialが変わるケースにも対応
-			if (
-				hasCurrentMesh &&
-				!currentMesh.vertices.empty() &&
-				currentMesh.materialName != nextMaterialName
-				) {
-				const std::string meshName = currentMesh.name;
-				PushCurrentMesh();
-
-				currentMesh = MeshData{};
-				currentMesh.name =
-					meshName + "_Material" +
-					std::to_string(modelData.meshes.size());
-				hasCurrentMesh = true;
-			}
-
-			currentMaterialName = nextMaterialName;
-			currentMesh.materialName = currentMaterialName;
-		}
-		else if (identifier == "v") {
-			Vector4 position{};
-			s >> position.x >> position.y >> position.z;
-
-			position.x *= -1.0f;
-			position.w = 1.0f;
-			positions.push_back(position);
-		}
-		else if (identifier == "vt") {
-			Vector2 texcoord{};
-			s >> texcoord.x >> texcoord.y;
-
-			texcoord.y = 1.0f - texcoord.y;
-			texcoords.push_back(texcoord);
-		}
-		else if (identifier == "vn") {
-			Vector3 normal{};
-			s >> normal.x >> normal.y >> normal.z;
-
-			normal.x *= -1.0f;
-			normals.push_back(normal);
-		}
-		else if (identifier == "f") {
-			if (!hasCurrentMesh) {
-				currentMesh = MeshData{};
-				currentMesh.name = "DefaultMesh";
-				currentMesh.materialName = currentMaterialName;
-				hasCurrentMesh = true;
-			}
-
-			std::vector<VertexData> faceVertices;
-			std::string vertexDefinition;
-
-			while (s >> vertexDefinition) {
-				std::istringstream vertexStream(vertexDefinition);
-
-				std::string positionIndexString;
-				std::string texcoordIndexString;
-				std::string normalIndexString;
-
-				std::getline(vertexStream, positionIndexString, '/');
-				std::getline(vertexStream, texcoordIndexString, '/');
-				std::getline(vertexStream, normalIndexString, '/');
-
-				assert(!positionIndexString.empty());
-
-				const int32_t positionIndex =
-					std::stoi(positionIndexString);
-
-				const size_t positionArrayIndex =
-					ToArrayIndex(positionIndex, positions.size());
-
-				assert(positionArrayIndex < positions.size());
-
-				Vector2 texcoord{ 0.0f, 0.0f };
-				Vector3 normal{ 0.0f, 1.0f, 0.0f };
-
-				if (!texcoordIndexString.empty()) {
-					const int32_t texcoordIndex =
-						std::stoi(texcoordIndexString);
-
-					const size_t texcoordArrayIndex =
-						ToArrayIndex(texcoordIndex, texcoords.size());
-
-					assert(texcoordArrayIndex < texcoords.size());
-					texcoord = texcoords[texcoordArrayIndex];
-				}
-
-				if (!normalIndexString.empty()) {
-					const int32_t normalIndex =
-						std::stoi(normalIndexString);
-
-					const size_t normalArrayIndex =
-						ToArrayIndex(normalIndex, normals.size());
-
-					assert(normalArrayIndex < normals.size());
-					normal = normals[normalArrayIndex];
-				}
-
-				faceVertices.push_back({
-					positions[positionArrayIndex],
-					texcoord,
-					normal
-					});
-			}
-
-			for (
-				size_t i = 1;
-				i + 1 < faceVertices.size();
-				++i
-				) {
-				const VertexData triangle[3] = {
-					faceVertices[i + 1],
-					faceVertices[i],
-					faceVertices[0]
-				};
-
-				for (const VertexData& vertex : triangle) {
-					currentMesh.vertices.push_back(vertex);
-					modelData.vertices.push_back(vertex);
-				}
-			}
-		}
-		else if (identifier == "mtllib") {
-			std::string materialFilename;
-			s >> materialFilename;
-
-			modelData.materials =
-				LoadMaterialTemplateFile(
-					directoryPath,
-					materialFilename
-				);
-		}
-	}
-
-	PushCurrentMesh();
-
-	for (MeshData& mesh : modelData.meshes) {
-		mesh.materialIndex =
-			FindMaterialIndex(
-				modelData,
-				mesh.materialName
-			);
-	}
-
-	// 従来の単一Material参照との互換性を維持
-	if (!modelData.materials.empty()) {
-		modelData.material = modelData.materials.front();
-	}
-
-	return modelData;
-}
-
-// ==============================
-// ModelData内の全MeshにVertexBufferを作成
-// ==============================
-void CreateMeshVertexBuffers(
-	ID3D12Device* device,
-	ModelData& modelData
-) {
-	assert(device != nullptr);
-
-	for (MeshData& mesh : modelData.meshes) {
-		assert(!mesh.vertices.empty());
-
-		mesh.vertexResource =
-			BufferFactory::CreateBufferResource(
-				device,
-				sizeof(VertexData) *
-				mesh.vertices.size()
-			);
-
-		VertexData* mappedVertexData = nullptr;
-
-		HRESULT hr = mesh.vertexResource->Map(
-			0,
-			nullptr,
-			reinterpret_cast<void**>(
-				&mappedVertexData
-				)
-		);
-		assert(SUCCEEDED(hr));
-
-		std::memcpy(
-			mappedVertexData,
-			mesh.vertices.data(),
-			sizeof(VertexData) *
-			mesh.vertices.size()
-		);
-
-		mesh.vertexBufferView.BufferLocation =
-			mesh.vertexResource->GetGPUVirtualAddress();
-
-		mesh.vertexBufferView.SizeInBytes =
-			static_cast<UINT>(
-				sizeof(VertexData) *
-				mesh.vertices.size()
-				);
-
-		mesh.vertexBufferView.StrideInBytes =
-			sizeof(VertexData);
-	}
-}
-
-// ==============================
-// UVなしOBJ読み込み
-// v//vn または v/vt/vn に対応
-// 三角形・四角形などは三角形へ分割する
-// ==============================
-std::vector<VertexDataNoUV> LoadObjectFileNoUV(
-	const std::string& directoryPath,
-	const std::string& filename
-) {
-	std::vector<VertexDataNoUV> vertices;
-	std::vector<Vector4> positions;
-	std::vector<Vector3> normals;
-
-	std::ifstream file(directoryPath + "/" + filename);
-	assert(file.is_open());
-
-	std::string line;
-
-	while (std::getline(file, line)) {
-		std::istringstream s(line);
-		std::string identifier;
-		s >> identifier;
-
-		if (identifier == "v") {
-			Vector4 position{};
-			s >> position.x >> position.y >> position.z;
-
-			// 右手系から左手系へ変換
-			position.x *= -1.0f;
-			position.w = 1.0f;
-			positions.push_back(position);
-		}
-		else if (identifier == "vn") {
-			Vector3 normal{};
-			s >> normal.x >> normal.y >> normal.z;
-
-			// 右手系から左手系へ変換
-			normal.x *= -1.0f;
-			normals.push_back(normal);
-		}
-		else if (identifier == "f") {
-			std::vector<VertexDataNoUV> faceVertices;
-			std::string vertexDefinition;
-
-			while (s >> vertexDefinition) {
-				std::istringstream vertexStream(vertexDefinition);
-				std::string positionIndexString;
-				std::string texcoordIndexString;
-				std::string normalIndexString;
-
-				std::getline(vertexStream, positionIndexString, '/');
-				std::getline(vertexStream, texcoordIndexString, '/');
-				std::getline(vertexStream, normalIndexString, '/');
-
-				assert(!positionIndexString.empty());
-				assert(!normalIndexString.empty());
-
-				const int32_t positionIndex = std::stoi(positionIndexString);
-				const int32_t normalIndex = std::stoi(normalIndexString);
-
-				auto ToArrayIndex = [](int32_t objIndex, size_t arraySize) -> size_t {
-					if (objIndex > 0) {
-						return static_cast<size_t>(objIndex - 1);
-					}
-					return static_cast<size_t>(static_cast<int64_t>(arraySize) + objIndex);
-					};
-
-				const size_t positionArrayIndex = ToArrayIndex(positionIndex, positions.size());
-				const size_t normalArrayIndex = ToArrayIndex(normalIndex, normals.size());
-
-				assert(positionArrayIndex < positions.size());
-				assert(normalArrayIndex < normals.size());
-
-				faceVertices.push_back({
-					positions[positionArrayIndex],
-					normals[normalArrayIndex]
-					});
-			}
-
-			// 3頂点以上の面を三角形ファンへ変換する
-			for (size_t i = 1; i + 1 < faceVertices.size(); ++i) {
-				// 座標系変換に合わせて頂点順を反転
-				vertices.push_back(faceVertices[i + 1]);
-				vertices.push_back(faceVertices[i]);
-				vertices.push_back(faceVertices[0]);
-			}
-		}
-	}
-
-	return vertices;
-}
-
 
 SoundData SoundLoadWave(const char* filename) {
 
@@ -1674,159 +1203,75 @@ int WINAPI WinMain(
 		);
 
 	// ==============================
-	// Plane読み込み
+	// ModelManagerで起動時にモデルを一括ロードする
 	// ==============================
-	ModelData modelDataPlane =
-		LoadObjectFile(
-			"resources",
-			"plane.obj"
-		);
+	ModelManager modelManager;
+	if (!modelManager.Initialize(device.Get())) {
+		Log(logStream, "[ModelManager] Initialization failed.\n");
+		return -1;
+	}
+	const auto loadModel = [&](const std::string& path,
+		Model::BufferLayout layout = Model::BufferLayout::kFlat) {
+			const ModelHandle handle = modelManager.Load(path, layout);
+			if (!IsValidModelHandle(handle)) {
+				Log(logStream, "[ModelManager] Failed to load: " + path + "\n");
+			}
+			return handle;
+		};
 
-	// ==============================
-	// Utah Teapot読み込み
-	// ==============================
-	ModelData modelDataTeapot =
-		LoadObjectFile(
-			"resources",
-			"teapot.obj"
-		);
+	const ModelHandle modelHandlePlane = loadModel("resources/plane.obj");
+	const ModelHandle modelHandleTeapot = loadModel("resources/teapot.obj");
+	const ModelHandle modelHandleBlock = loadModel("resources/block.obj");
+	const ModelHandle modelHandleBunny = loadModel("resources/bunny.obj");
+	const ModelHandle modelHandleFence = loadModel("resources/fence.obj");
+	const ModelHandle modelHandleMultiMesh = loadModel("resources/multiMesh.obj", Model::BufferLayout::kPerMesh);
+	const ModelHandle modelHandleMultiMaterial = loadModel("resources/multiMaterial.obj", Model::BufferLayout::kPerMesh);
+	const ModelHandle modelHandleSuzanne = loadModel("resources/suzanne.obj", Model::BufferLayout::kNoUV);
 
+	const ModelHandle requiredModels[] = {
+		modelHandlePlane, modelHandleTeapot, modelHandleBlock, modelHandleBunny,
+		modelHandleFence, modelHandleMultiMesh, modelHandleMultiMaterial, modelHandleSuzanne
+	};
+	if (!std::all_of(std::begin(requiredModels), std::end(requiredModels),
+		IsValidModelHandle)) {
+		return -1;
+	}
 
-	// ==============================
-	// 破壊対象の岩モデルを読み込む
-	// resources/block.obj を配置すること
-	// ==============================
-	ModelData modelDataBlock = LoadObjectFile("resources", "block.obj");
-	assert(!modelDataBlock.vertices.empty());
+	// 同じOBJを別表記で要求してもModelとGPU頂点バッファを再利用する。
+	const size_t modelCountBefore = modelManager.GetModelCount();
+	const ModelHandle sharedTeapotHandle = modelManager.Load("resources/./teapot.obj");
+	const bool modelCachePassed = sharedTeapotHandle == modelHandleTeapot &&
+		modelManager.GetModel(sharedTeapotHandle) == modelManager.GetModel(modelHandleTeapot) &&
+		modelManager.GetModelCount() == modelCountBefore;
+	if (!modelCachePassed) {
+		Log(logStream, "[ModelManager] Cache test FAILED.\n");
+		return -1;
+	}
+	Log(logStream, std::format("[ModelManager] Cache test PASSED. Cached models: {}\n",
+		modelManager.GetModelCount()));
+	modelManager.FinishLoading();
 
-	// ==============================
-	// Stanford Bunny読み込み
-	// ==============================
-	ModelData modelDataBunny =
-		LoadObjectFile(
-			"resources",
-			"bunny.obj"
-		);
+	// テクスチャ登録とParticle用の参照。ModelManagerが所有する。
+	Model& modelPlane = *modelManager.GetModel(modelHandlePlane);
+	Model& modelTeapot = *modelManager.GetModel(modelHandleTeapot);
+	Model& modelBlock = *modelManager.GetModel(modelHandleBlock);
+	Model& modelBunny = *modelManager.GetModel(modelHandleBunny);
+	Model& modelFence = *modelManager.GetModel(modelHandleFence);
+	Model& modelMultiMesh = *modelManager.GetModel(modelHandleMultiMesh);
+	Model& modelMultiMaterial = *modelManager.GetModel(modelHandleMultiMaterial);
 
-	// ==============================
-	// Fence読み込み
-	// ==============================
-	ModelData modelDataFence =
-		LoadObjectFile(
-			"resources",
-			"fence.obj"
-		);
-
-	assert(!modelDataFence.vertices.empty());
-
-	// ==============================
-	// MultiMesh読み込み
-	// PlaneとCubeを別々のMeshとして読み込む
-	// ==============================
-	ModelData modelDataMultiMesh =
-		LoadObjectFile(
-			"resources",
-			"multiMesh.obj"
-		);
-
-	assert(!modelDataMultiMesh.meshes.empty());
-
-	// Meshごとに独立したVertexBufferを作成
-	CreateMeshVertexBuffers(
-		device.Get(),
-		modelDataMultiMesh
-	);
-
-	// ==============================
-	// MultiMaterial読み込み
-	// PlaneとCubeで異なるTextureを使用する
-	// ==============================
-	ModelData modelDataMultiMaterial =
-		LoadObjectFile(
-			"resources",
-			"multiMaterial.obj"
-		);
-
-	assert(!modelDataMultiMaterial.meshes.empty());
-	assert(!modelDataMultiMaterial.materials.empty());
-
-	CreateMeshVertexBuffers(
-		device.Get(),
-		modelDataMultiMaterial
-	);
-
-
-	// ==============================
-	// Suzanne読み込み（UVなし）
-	// ==============================
-	std::vector<VertexDataNoUV> modelDataSuzanne =
-		LoadObjectFileNoUV(
-			"resources",
-			"suzanne.obj"
-		);
-	assert(!modelDataSuzanne.empty());
-
-	// ==============================
-	// Plane用頂点リソース
-	// ==============================
-	Microsoft::WRL::ComPtr<ID3D12Resource> vertexResourcePlane =
-		BufferFactory::CreateBufferResource(
-			device.Get(),
-			sizeof(VertexData) * modelDataPlane.vertices.size()
-		);
-
-	// ==============================
-	// Utah Teapot用頂点リソース
-	// ==============================
-	Microsoft::WRL::ComPtr<ID3D12Resource> vertexResourceTeapot =
-		BufferFactory::CreateBufferResource(
-			device.Get(),
-			sizeof(VertexData) * modelDataTeapot.vertices.size()
-		);
-
-	// 岩モデル専用頂点リソース
-	auto vertexResourceBlock = BufferFactory::CreateBufferResource(
-		device.Get(), sizeof(VertexData) * modelDataBlock.vertices.size());
-
-	// ==============================
-	// Stanford Bunny用頂点リソース
-	// ==============================
-	Microsoft::WRL::ComPtr<ID3D12Resource>
-		vertexResourceBunny =
-		BufferFactory::CreateBufferResource(
-			device.Get(),
-			sizeof(VertexData) *
-			modelDataBunny.vertices.size()
-		);
-
-	// ==============================
-	// Fence用頂点リソース
-	// ==============================
-	Microsoft::WRL::ComPtr<ID3D12Resource>
-		vertexResourceFence =
-		BufferFactory::CreateBufferResource(
-			device.Get(),
-			sizeof(VertexData) *
-			modelDataFence.vertices.size()
-		);
-
-	// ==============================
-	// Suzanne用頂点リソース
-	// ==============================
-	Microsoft::WRL::ComPtr<ID3D12Resource> vertexResourceSuzanne =
-		BufferFactory::CreateBufferResource(
-			device.Get(),
-			sizeof(VertexDataNoUV) * modelDataSuzanne.size()
-		);
-
-	// ==============================
-	// Plane用WVP Resource
-	// ==============================
-	Microsoft::WRL::ComPtr<ID3D12Resource> wvpResourcePlane =
-		BufferFactory::CreateBufferResource(
-			device.Get(),
-			sizeof(TransformationMatrix)
-		);
+	// 既存のマテリアル・Mesh参照処理との互換用。所有者はModel。
+	const ModelData& modelDataPlane = modelPlane.GetData();
+	const ModelData& modelDataTeapot = modelTeapot.GetData();
+	const ModelData& modelDataBlock = modelBlock.GetData();
+	const ModelData& modelDataBunny = modelBunny.GetData();
+	const ModelData& modelDataFence = modelFence.GetData();
+	const ModelData& modelDataMultiMesh = modelMultiMesh.GetData();
+	const ModelData& modelDataMultiMaterial = modelMultiMaterial.GetData();
+	if (modelDataMultiMaterial.materials.empty()) {
+		Log(logStream, "[Model] multiMaterial.obj has no materials.\n");
+		return -1;
+	}
 
 	// ==============================
 	// Sphere用WVP Resource
@@ -1836,68 +1281,6 @@ int WINAPI WinMain(
 			device.Get(),
 			sizeof(TransformationMatrix)
 		);
-
-	// ==============================
-	// Utah Teapot用WVP Resource
-	// ==============================
-	Microsoft::WRL::ComPtr<ID3D12Resource> wvpResourceTeapot =
-		BufferFactory::CreateBufferResource(
-			device.Get(),
-			sizeof(TransformationMatrix)
-		);
-
-
-	// 岩モデル専用WVPリソース
-	auto wvpResourceBlock = BufferFactory::CreateBufferResource(device.Get(), sizeof(TransformationMatrix));
-
-	// ==============================
-	// Stanford Bunny用WVP Resource
-	// ==============================
-	Microsoft::WRL::ComPtr<ID3D12Resource>
-		wvpResourceBunny =
-		BufferFactory::CreateBufferResource(
-			device.Get(),
-			sizeof(TransformationMatrix)
-		);
-
-	TransformationMatrix* wvpDataBunny = nullptr;
-
-	// ==============================
-	// MultiMesh用WVP Resource
-	// 全Meshで同じTransformを使用する
-	// ==============================
-	Microsoft::WRL::ComPtr<ID3D12Resource>
-		wvpResourceMultiMesh =
-		BufferFactory::CreateBufferResource(
-			device.Get(),
-			sizeof(TransformationMatrix)
-		);
-
-	TransformationMatrix* wvpDataMultiMesh = nullptr;
-
-	// ==============================
-	// MultiMaterial用WVP Resource
-	// ==============================
-	Microsoft::WRL::ComPtr<ID3D12Resource>
-		wvpResourceMultiMaterial =
-		BufferFactory::CreateBufferResource(
-			device.Get(),
-			sizeof(TransformationMatrix)
-		);
-
-	TransformationMatrix* wvpDataMultiMaterial = nullptr;
-
-
-	// ==============================
-	// Suzanne用WVP Resource
-	// ==============================
-	Microsoft::WRL::ComPtr<ID3D12Resource> wvpResourceSuzanne =
-		BufferFactory::CreateBufferResource(
-			device.Get(),
-			sizeof(TransformationMatrix)
-		);
-
-	TransformationMatrix* wvpDataSuzanne = nullptr;
 
 	//平行光源用のResourceの生成
 	Microsoft::WRL::ComPtr<ID3D12Resource> directionalLightResource = BufferFactory::CreateBufferResource(device.Get(), sizeof(DirectionalLight));
@@ -2087,6 +1470,18 @@ int WINAPI WinMain(
 	);
 	assert(SUCCEEDED(hr));
 
+	// 既存の通常3D・UVなし3Dパイプラインを共通化する。
+	Object3dCommon object3dCommon;
+	if (!object3dCommon.Initialize(
+		rootSignature.Get(),
+		graphicsPipelineState,
+		rootSignatureSuzanne.Get(),
+		graphicsPipelineStateSuzanne.Get()
+	)) {
+		Log(logStream, "[Object3dCommon] Initialization failed.\n");
+		return -1;
+	}
+
 	// ==========================================
 	// MaterialResourceの生成
 	// ==========================================
@@ -2094,10 +1489,7 @@ int WINAPI WinMain(
 		BufferFactory::CreateBufferResource(device.Get(), sizeof(Material));
 	// Materialデータを書き込む
 	Material* materialData = nullptr;
-	TransformationMatrix* wvpDataPlane = nullptr;
 	TransformationMatrix* wvpDataSphere = nullptr;
-	TransformationMatrix* wvpDataBlock = nullptr;
-	TransformationMatrix* wvpDataTeapot = nullptr;
 
 	materialResource->Map(0, nullptr, reinterpret_cast<void**>(&materialData));
 
@@ -2110,101 +1502,11 @@ int WINAPI WinMain(
 		static_cast<int32_t>(LightingType::kNone);
 	materialData->uvTransform = Matrix::MakeIdentity4x4();
 
-
-	// ==========================================
-	// Suzanne専用MaterialResource
-	// ==========================================
-	Microsoft::WRL::ComPtr<ID3D12Resource> materialResourceSuzanne =
-		BufferFactory::CreateBufferResource(device.Get(), sizeof(Material));
-
-	Material* materialDataSuzanne = nullptr;
-
-	materialResourceSuzanne->Map(
-		0,
-		nullptr,
-		reinterpret_cast<void**>(&materialDataSuzanne)
-	);
-
-	// ImGuiで操作するSuzanne専用色
+	// Suzanne専用色はImGuiから操作する。MaterialのCBVはObject3dが所有。
 	Vector4 suzanneColor = { 1.0f, 1.0f, 1.0f, 1.0f };
 
-	materialDataSuzanne->color = suzanneColor;
-	materialDataSuzanne->lightingType =
-		static_cast<int32_t>(LightingType::kNone);
-	materialDataSuzanne->uvTransform = Matrix::MakeIdentity4x4();
-
-
-	// ==============================
-	// Plane用頂点バッファビュー
-	// ==============================
-	D3D12_VERTEX_BUFFER_VIEW vertexBufferViewPlane{};
-	vertexBufferViewPlane.BufferLocation =
-		vertexResourcePlane->GetGPUVirtualAddress();
-	vertexBufferViewPlane.SizeInBytes =
-		static_cast<UINT>(sizeof(VertexData) * modelDataPlane.vertices.size());
-	vertexBufferViewPlane.StrideInBytes = sizeof(VertexData);
-
-	// ==============================
-	// Utah Teapot用頂点バッファビュー
-	// ==============================
-	D3D12_VERTEX_BUFFER_VIEW vertexBufferViewTeapot{};
-	vertexBufferViewTeapot.BufferLocation =
-		vertexResourceTeapot->GetGPUVirtualAddress();
-	vertexBufferViewTeapot.SizeInBytes =
-		static_cast<UINT>(sizeof(VertexData) * modelDataTeapot.vertices.size());
-	vertexBufferViewTeapot.StrideInBytes = sizeof(VertexData);
-
-	// 岩モデル専用頂点バッファビュー
-	D3D12_VERTEX_BUFFER_VIEW vertexBufferViewBlock{};
-	vertexBufferViewBlock.BufferLocation = vertexResourceBlock->GetGPUVirtualAddress();
-	vertexBufferViewBlock.SizeInBytes = static_cast<UINT>(sizeof(VertexData) * modelDataBlock.vertices.size());
-	vertexBufferViewBlock.StrideInBytes = sizeof(VertexData);
-
-	// ==============================
-	// Stanford Bunny用頂点バッファビュー
-	// ==============================
-	D3D12_VERTEX_BUFFER_VIEW
-		vertexBufferViewBunny{};
-
-	vertexBufferViewBunny.BufferLocation =
-		vertexResourceBunny->GetGPUVirtualAddress();
-
-	vertexBufferViewBunny.SizeInBytes =
-		static_cast<UINT>(
-			sizeof(VertexData) *
-			modelDataBunny.vertices.size()
-			);
-
-	vertexBufferViewBunny.StrideInBytes =
-		sizeof(VertexData);
-
-	// ==============================
-	// Fence用頂点バッファビュー
-	// ==============================
-	D3D12_VERTEX_BUFFER_VIEW vertexBufferViewFence{};
-
-	vertexBufferViewFence.BufferLocation =
-		vertexResourceFence->GetGPUVirtualAddress();
-
-	vertexBufferViewFence.SizeInBytes =
-		static_cast<UINT>(
-			sizeof(VertexData) *
-			modelDataFence.vertices.size()
-			);
-
-	vertexBufferViewFence.StrideInBytes =
-		sizeof(VertexData);
-
-	// ==============================
-	// Suzanne用頂点バッファビュー
-	// ==============================
-	D3D12_VERTEX_BUFFER_VIEW vertexBufferViewSuzanne{};
-	vertexBufferViewSuzanne.BufferLocation =
-		vertexResourceSuzanne->GetGPUVirtualAddress();
-	vertexBufferViewSuzanne.SizeInBytes =
-		static_cast<UINT>(sizeof(VertexDataNoUV) * modelDataSuzanne.size());
-	vertexBufferViewSuzanne.StrideInBytes = sizeof(VertexDataNoUV);
-
+	// ParticleはPlaneの共有頂点バッファを利用する。
+	const auto& vertexBufferViewPlane = modelPlane.GetVertexBufferView();
 	// ==============================
 	// 球用頂点バッファビュー
 	// ==============================
@@ -2216,207 +1518,20 @@ int WINAPI WinMain(
 	vertexBufferViewSphere.StrideInBytes =
 		sizeof(VertexData);
 
-	// ==============================
-	// Plane頂点データをコピー
-	// ==============================
-	VertexData* vertexDataPlane = nullptr;
-	vertexResourcePlane->Map(
-		0,
-		nullptr,
-		reinterpret_cast<void**>(&vertexDataPlane)
-	);
-
-	std::memcpy(
-		vertexDataPlane,
-		modelDataPlane.vertices.data(),
-		sizeof(VertexData) * modelDataPlane.vertices.size()
-	);
-
-	// ==============================
-	// Utah Teapot頂点データをコピー
-	// ==============================
-	VertexData* vertexDataTeapot = nullptr;
-	vertexResourceTeapot->Map(
-		0,
-		nullptr,
-		reinterpret_cast<void**>(&vertexDataTeapot)
-	);
-
-	std::memcpy(
-		vertexDataTeapot,
-		modelDataTeapot.vertices.data(),
-		sizeof(VertexData) * modelDataTeapot.vertices.size()
-	);
-
-	// 岩モデルの頂点データをGPUリソースへコピー
-	VertexData* vertexDataBlock = nullptr;
-	vertexResourceBlock->Map(0, nullptr, reinterpret_cast<void**>(&vertexDataBlock));
-	std::memcpy(vertexDataBlock, modelDataBlock.vertices.data(),
-		sizeof(VertexData) * modelDataBlock.vertices.size());
-
-	// ==============================
-	// Stanford Bunny頂点データ
-	// ==============================
-	VertexData* vertexDataBunny = nullptr;
-
-	vertexResourceBunny->Map(
-		0,
-		nullptr,
-		reinterpret_cast<void**>(
-			&vertexDataBunny
-			)
-	);
-
-	std::memcpy(
-		vertexDataBunny,
-		modelDataBunny.vertices.data(),
-		sizeof(VertexData) *
-		modelDataBunny.vertices.size()
-	);
-
-	// ==============================
-	// Fence頂点データをコピー
-	// ==============================
-	VertexData* vertexDataFence = nullptr;
-
-	vertexResourceFence->Map(
-		0,
-		nullptr,
-		reinterpret_cast<void**>(&vertexDataFence)
-	);
-
-	std::memcpy(
-		vertexDataFence,
-		modelDataFence.vertices.data(),
-		sizeof(VertexData) *
-		modelDataFence.vertices.size()
-	);
-
-
-	// ==============================
-	// Suzanne頂点データをコピー
-	// ==============================
-	VertexDataNoUV* vertexDataSuzanne = nullptr;
-	vertexResourceSuzanne->Map(
-		0,
-		nullptr,
-		reinterpret_cast<void**>(&vertexDataSuzanne)
-	);
-
-	std::memcpy(
-		vertexDataSuzanne,
-		modelDataSuzanne.data(),
-		sizeof(VertexDataNoUV) * modelDataSuzanne.size()
-	);
-
-
-	// Plane用WVP
-	wvpResourcePlane->Map(
-		0,
-		nullptr,
-		reinterpret_cast<void**>(&wvpDataPlane)
-	);
-
 	// Sphere用WVP
 	wvpResourceSphere->Map(
 		0,
 		nullptr,
 		reinterpret_cast<void**>(&wvpDataSphere)
 	);
-
-	// Utah Teapot用WVP
-	wvpResourceTeapot->Map(
-		0,
-		nullptr,
-		reinterpret_cast<void**>(&wvpDataTeapot)
-	);
-
-	// 岩モデルの行列データをマッピング
-	wvpResourceBlock->Map(0, nullptr, reinterpret_cast<void**>(&wvpDataBlock));
-	wvpDataBlock->World = Matrix::MakeIdentity4x4();
-	wvpDataBlock->WVP = Matrix::MakeIdentity4x4();
-
-	wvpResourceBunny->Map(
-		0,
-		nullptr,
-		reinterpret_cast<void**>(
-			&wvpDataBunny
-			)
-	);
-
-	// MultiMesh用WVP
-	wvpResourceMultiMesh->Map(
-		0,
-		nullptr,
-		reinterpret_cast<void**>(
-			&wvpDataMultiMesh
-			)
-	);
-
-
-	// MultiMaterial用WVP
-	wvpResourceMultiMaterial->Map(
-		0,
-		nullptr,
-		reinterpret_cast<void**>(
-			&wvpDataMultiMaterial
-			)
-	);
-
-	// Fence用WVP
-	Microsoft::WRL::ComPtr<ID3D12Resource>
-		wvpResourceFence =
-		BufferFactory::CreateBufferResource(
-			device.Get(),
-			sizeof(TransformationMatrix)
-		);
-
-	TransformationMatrix* wvpDataFence = nullptr;
-
-	wvpResourceFence->Map(
-		0,
-		nullptr,
-		reinterpret_cast<void**>(&wvpDataFence)
-	);
-
-	// Suzanne用WVP
-	wvpResourceSuzanne->Map(
-		0,
-		nullptr,
-		reinterpret_cast<void**>(&wvpDataSuzanne)
-	);
-
 	directionalLightResource->Map(
 		0,
 		nullptr,
 		reinterpret_cast<void**>(&directionalLightData)
 	);
 
-
-
-	wvpDataPlane->WVP = Matrix::MakeIdentity4x4();
-	wvpDataPlane->World = Matrix::MakeIdentity4x4();
-
 	wvpDataSphere->WVP = Matrix::MakeIdentity4x4();
 	wvpDataSphere->World = Matrix::MakeIdentity4x4();
-
-	wvpDataTeapot->WVP = Matrix::MakeIdentity4x4();
-	wvpDataTeapot->World = Matrix::MakeIdentity4x4();
-
-	wvpDataBunny->WVP = Matrix::MakeIdentity4x4();
-	wvpDataBunny->World = Matrix::MakeIdentity4x4();
-
-	wvpDataMultiMesh->WVP = Matrix::MakeIdentity4x4();
-	wvpDataMultiMesh->World = Matrix::MakeIdentity4x4();
-
-	wvpDataMultiMaterial->WVP = Matrix::MakeIdentity4x4();
-	wvpDataMultiMaterial->World = Matrix::MakeIdentity4x4();
-
-
-	wvpDataSuzanne->WVP = Matrix::MakeIdentity4x4();
-	wvpDataSuzanne->World = Matrix::MakeIdentity4x4();
-
-
 	// ライトの初期値
 	directionalLightData->color = { 1.0f,1.0f,1.0f,1.0f };
 	directionalLightData->direction = { 0.0f,-1.0f,0.0f };
@@ -2731,10 +1846,33 @@ int WINAPI WinMain(
 		return -1;
 	}
 
-	for (MaterialData& material : modelDataMultiMaterial.materials) {
+	// TextureManagerのハンドルをModelに保持する（画像の再読み込みはしない）。
+	if (!modelPlane.SetDefaultTexture(planeTexture) ||
+		!modelTeapot.SetDefaultTexture(teapotTexture) ||
+		!modelBunny.SetDefaultTexture(bunnyTexture) ||
+		!modelFence.SetDefaultTexture(fenceTexture) ||
+		!modelBlock.SetDefaultTexture(blockTexture) ||
+		!modelMultiMesh.SetDefaultTexture(checkerTexture)) {
+		Log(logStream, "[Model] Texture binding failed.\n");
+		return -1;
+	}
+
+	// MultiMeshは従来通り全MeshでuvCheckerを使用する。
+	for (size_t i = 0; i < modelDataMultiMesh.materials.size(); ++i) {
+		if (!modelMultiMesh.SetMaterialTexture(i, checkerTexture)) {
+			return -1;
+		}
+	}
+
+	// MultiMaterialの既存テクスチャ割り当てを維持する。
+	for (size_t i = 0; i < modelDataMultiMaterial.materials.size(); ++i) {
+		const auto& material = modelDataMultiMaterial.materials[i];
 		const bool usesMonsterBall =
 			material.textureFilePath.find("monsterBall.png") != std::string::npos;
-		material.texture = usesMonsterBall ? monsterBallTexture : checkerTexture;
+		if (!modelMultiMaterial.SetMaterialTexture(i,
+			usesMonsterBall ? monsterBallTexture : checkerTexture)) {
+			return -1;
+		}
 	}
 
 	hr = commandList->Close();
@@ -2751,12 +1889,43 @@ int WINAPI WinMain(
 	}
 	textureManager.ReleaseUploadResources();
 
+	// STEP 3-9: 全OBJ描画をObject3dへ移行。ModelManagerのモデルを共有する。
+	Object3d objectPlane;
+	Object3d objectBlock;
+	Object3d objectTeapot;
+	Object3d objectBunny;
+	Object3d objectFence;
+	Object3d objectMultiMesh;
+	Object3d objectMultiMaterial;
+	Object3d objectSuzanne;
+
+	// 従来の描画順を維持し、初期化・更新・描画を同じ一覧で管理する。
+	struct ObjectEntry {
+		Object3d* object;
+		ModelHandle initialModel;
+		const char* name;
+	};
+	const ObjectEntry objects[] = {
+		{&objectPlane, modelHandlePlane, "Plane"},
+		{&objectBlock, modelHandleBlock, "Block"},
+		{&objectTeapot, modelHandleTeapot, "Object A"},
+		{&objectBunny, modelHandleBunny, "Object B"},
+		{&objectFence, modelHandleFence, "Fence"},
+		{&objectMultiMesh, modelHandleMultiMesh, "MultiMesh"},
+		{&objectMultiMaterial, modelHandleMultiMaterial, "MultiMaterial"},
+		{&objectSuzanne, modelHandleSuzanne, "Suzanne"}
+	};
+	for (const auto& entry : objects) {
+		if (!entry.object->Initialize(device.Get(), object3dCommon, modelManager,
+			textureManager, entry.initialModel)) {
+			Log(logStream, std::string("[Object3d] Initialization failed: ") + entry.name + "\n");
+			return -1;
+		}
+	}
+
+	// SphereとParticleは引き続き既存の描画方式を利用する。
 	const auto textureSrvHandleGPU = textureManager.GetGPUHandle(checkerTexture);
 	const auto textureSrvHandleGPU2 = textureManager.GetGPUHandle(planeTexture);
-	const auto textureSrvHandleGPUTeapot = textureManager.GetGPUHandle(teapotTexture);
-	const auto textureSrvHandleGPUBunny = textureManager.GetGPUHandle(bunnyTexture);
-	const auto textureSrvHandleGPUFence = textureManager.GetGPUHandle(fenceTexture);
-	const auto textureSrvHandleGPUBlock = textureManager.GetGPUHandle(blockTexture);
 	const auto textureSrvHandleGPURock = textureManager.GetGPUHandle(rockTexture);
 
 	// 3枚とも同じTextureHandleを使い、座標と切り取り範囲を個別に持つ。
@@ -2896,95 +2065,39 @@ int WINAPI WinMain(
 
 
 
-	//Transform構造体の定義
+	// 各OBJのTransformはObject3d内部に保持する。初期値は従来と同じ。
+	objectPlane.SetTransform(Transform{
+		{1.0f, 1.0f, 1.0f}, {0.0f, std::numbers::pi_v<float>, 0.0f}, {0.0f, 0.0f, 0.0f}
+		});
+	objectTeapot.SetTransform(Transform{
+		{1.0f, 1.0f, 1.0f}, {}, {0.0f, 0.0f, 0.0f}
+		});
+	objectBlock.SetTransform(Transform{
+		{1.0f, 1.0f, 1.0f}, {}, {0.0f, 0.0f, 0.0f}
+		});
+	bool isBlockIntact = true;
+	objectBunny.SetTransform(Transform{
+		{1.0f, 1.0f, 1.0f}, {}, {0.0f, 1.0f, 0.0f}
+		});
+	objectFence.SetTransform(Transform{
+		{1.0f, 1.0f, 1.0f}, {}, {0.0f, 0.0f, 0.0f}
+		});
+	objectMultiMesh.SetTransform(Transform{
+		{1.0f, 1.0f, 1.0f}, {}, {-3.0f, 1.5f, 0.0f}
+		});
+	objectMultiMaterial.SetTransform(Transform{
+		{1.0f, 1.0f, 1.0f}, {}, {2.0f, 1.5f, 0.0f}
+		});
+	objectSuzanne.SetTransform(Transform{
+		{1.0f, 1.0f, 1.0f}, {}, {3.0f, 1.5f, -1.0f}
+		});
 
-
-
-	// ==============================
-	// Plane用Transform
-	// ==============================
-	Transform transformPlane{};
-
-	transformPlane.scale = { 1.0f, 1.0f, 1.0f };
-	transformPlane.rotate.y = std::numbers::pi_v<float>;
-	transformPlane.translate = { 0.0f, 0.0f, 0.0f };
-
-	// ==============================
-	// Sphere用Transform
-	// ==============================
+	// 手続き生成のSphereは既存のTransformを維持する。
 	Transform transformSphere{
 		{1.0f, 1.0f, 1.0f},
 		{0.0f, 0.0f, 0.0f},
 		{-3.0f, 0.0f, 0.0f}
 	};
-
-	// ==============================
-	// Utah Teapot用Transform
-	// ==============================
-	Transform transformTeapot{
-		{1.0f, 1.0f, 1.0f},
-		{0.0f, 0.0f, 0.0f},
-		{0.0f, 0.0f, 0.0f}
-	};
-
-	// 破壊対象の岩：画面中央（ワールド原点）に配置
-	// block.obj の頂点座標は原点付近にある
-	Transform transformBlock{
-		{1.0f, 1.0f, 1.0f},
-		{0.0f, 0.0f, 0.0f},
-		{0.0f, 0.0f, 0.0f}
-	};
-	bool isBlockIntact = true;
-
-	// ==============================
-	// Stanford Bunny用Transform
-	// ==============================
-	Transform transformBunny{
-		{1.0f, 1.0f, 1.0f},
-		{0.0f, 0.0f, 0.0f},
-		{0.0f, 1.0f, 0.0f}
-	};
-
-	// ==============================
-	// Fence用Transform
-	// ==============================
-	Transform transformFence{
-	{ 1.0f, 1.0f, 1.0f }, // Scale
-	{ 0.0f, 0.0f, 0.0f }, // Rotate
-	{ 0.0f, 0.0f, 0.0f }  // Translate
-	};
-
-
-	// ==============================
-	// MultiMesh用Transform
-	// PlaneとCubeをまとめて移動・回転・拡縮する
-	// ==============================
-	Transform transformMultiMesh{
-		{1.0f, 1.0f, 1.0f},
-		{0.0f, 0.0f, 0.0f},
-		{-3.0f, 1.5f, 0.0f}
-	};
-
-	// ==============================
-	// MultiMaterial用Transform
-	// ==============================
-	Transform transformMultiMaterial{
-		{1.0f, 1.0f, 1.0f},
-		{0.0f, 0.0f, 0.0f},
-		{2.0f, 1.5f, 0.0f}
-	};
-
-
-	// ==============================
-	// Suzanne用Transform
-	// ==============================
-	Transform transformSuzanne{
-		{1.0f, 1.0f, 1.0f},
-		{0.0f, 0.0f, 0.0f},
-		{3.0f, 1.5f, -1.0f}
-	};
-
-
 	Transform cameraTransform{
 		// Scale
 		{1.0f, 1.0f, 1.0f},
@@ -3021,6 +2134,9 @@ int WINAPI WinMain(
 	bool isDrawMultiMaterial = false;
 	bool isDrawSuzanne = false;
 	bool isDrawFence = false;
+
+	// 課題確認用。既存の描画設定や岩の破壊状態は保持したまま、2体だけ描画する。
+	bool isolateModelDemo = false;
 
 	// ==========================================
 	// Billboard設定
@@ -3096,7 +2212,7 @@ int WINAPI WinMain(
 		// 岩の破壊と復元：押した瞬間だけ反応する
 		if (input->TriggerKey(DIK_SPACE) && isBlockIntact) {
 			isBlockIntact = false;
-			particleManager.Emit(transformBlock.translate, 24);
+			particleManager.Emit(objectBlock.GetTransform().translate, 24);
 		}
 		if (input->TriggerKey(DIK_R)) {
 			isBlockIntact = true;
@@ -3193,7 +2309,86 @@ int WINAPI WinMain(
 		ImGui::End();
 
 
+		// STEP 3-10: モデル共有・切り替え・個別Transformの確認を1つのUIに集約。
+		ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowSize(ImVec2(390.0f, 560.0f), ImGuiCond_FirstUseEver);
+		if (ImGui::Begin("Model Inspector")) {
+			ImGui::Text("Cached models: %zu", modelManager.GetModelCount());
+			ImGui::Text("Teapot cache: %s", modelCachePassed ? "PASSED" : "FAILED");
+			ImGui::Text("New model loading: %s", modelManager.IsLoadingEnabled() ? "ENABLED" : "LOCKED");
+			static const char* lastSwitchStatus = "Not tested";
+
+			if (ImGui::Button("Show shared Teapots")) {
+				if (objectTeapot.SetModel(modelHandleTeapot) &&
+					objectBunny.SetModel(modelHandleTeapot)) {
+					isDrawTeapot = true;
+					isDrawBunny = true;
+					isolateModelDemo = true;
+					// デモ開始時だけTransformを初期化する。
+					objectTeapot.SetTransform(Transform{ {1.0f, 1.0f, 1.0f}, {}, {-1.8f, 0.0f, 0.0f} });
+					objectBunny.SetTransform(Transform{ {1.0f, 1.0f, 1.0f}, {}, {1.8f, 0.0f, 0.0f} });
+					isDebugCamera = false;
+					lastSwitchStatus = "Not tested (demo reset)";
+				}
+				else {
+					lastSwitchStatus = "FAILED (demo reset)";
+					Log(logStream, "[Object3d] Demo reset failed.\n");
+				}
+			}
+			ImGui::Checkbox("Isolate model demo", &isolateModelDemo);
+			ImGui::Checkbox("Draw Object A", &isDrawTeapot);
+			ImGui::SameLine();
+			ImGui::Checkbox("Draw Object B", &isDrawBunny);
+
+			// Loadは呼ばず、登録済みのハンドルだけを交換する。
+			const ModelHandle switchHandles[] = { modelHandleTeapot, modelHandleBunny };
+			const char* switchNames[] = { "Teapot", "Bunny" };
+			const auto sameVector = [](const Vector3& a, const Vector3& b) {
+				return a.x == b.x && a.y == b.y && a.z == b.z;
+				};
+			const auto drawModelCombo = [&](const char* label, Object3d& object) {
+				int selected = object.GetModelHandle() == modelHandleTeapot ? 0 :
+					(object.GetModelHandle() == modelHandleBunny ? 1 : -1);
+				if (ImGui::Combo(label, &selected, switchNames, 2) &&
+					selected >= 0 && selected < 2) {
+					const Transform before = object.GetTransform();
+					const size_t countBefore = modelManager.GetModelCount();
+					const bool switched = object.SetModel(switchHandles[selected]);
+					const Transform& after = object.GetTransform();
+					const bool preserved = sameVector(before.translate, after.translate) &&
+						sameVector(before.rotate, after.rotate) && sameVector(before.scale, after.scale);
+					const bool countUnchanged = modelManager.GetModelCount() == countBefore;
+					const bool passed = switched && preserved && countUnchanged;
+					lastSwitchStatus = passed ? "PASSED" : "FAILED";
+					if (!passed) {
+						Log(logStream, "[Object3d] Model switch verification failed.\n");
+					}
+				}
+				};
+			drawModelCombo("Object A model", objectTeapot);
+			drawModelCombo("Object B model", objectBunny);
+			ImGui::Text("Switch check: %s", lastSwitchStatus);
+			ImGui::TextUnformatted("Checks Transform and cached count during SetModel.");
+
+			const auto drawTransform = [](const char* label, Object3d& object, float maxScale) {
+				if (ImGui::CollapsingHeader(label)) {
+					ImGui::PushID(label);
+					Transform& transform = object.GetTransform();
+					ImGui::DragFloat3("Translate", &transform.translate.x, 0.01f);
+					ImGui::DragFloat3("Scale", &transform.scale.x, 0.01f, 0.001f, maxScale);
+					ImGui::SliderAngle("Rotate X", &transform.rotate.x);
+					ImGui::SliderAngle("Rotate Y", &transform.rotate.y);
+					ImGui::SliderAngle("Rotate Z", &transform.rotate.z);
+					ImGui::PopID();
+				}
+				};
+			drawTransform("Object A Transform", objectTeapot, 10.0f);
+			drawTransform("Object B Transform", objectBunny, 100.0f);
+		}
+		ImGui::End();
+
 		ImGui::Begin("Material");
+		ImGui::TextUnformatted("Model switching and A/B transforms: Model Inspector");
 
 		// ==============================
 		// 描画設定
@@ -3201,8 +2396,9 @@ int WINAPI WinMain(
 		ImGui::SeparatorText("Draw Settings");
 
 		ImGui::Checkbox("Draw Plane", &isDrawPlane);
-		ImGui::Checkbox("Draw Utah Teapot", &isDrawTeapot);
-		ImGui::Checkbox("Draw Stanford Bunny", &isDrawBunny);
+		ImGui::Checkbox("Draw Fence", &isDrawFence);
+		ImGui::Checkbox("Draw Object A (Teapot slot)", &isDrawTeapot);
+		ImGui::Checkbox("Draw Object B (Bunny slot)", &isDrawBunny);
 		ImGui::Checkbox("Draw MultiMesh", &isDrawMultiMesh);
 		ImGui::Checkbox("Draw MultiMaterial", &isDrawMultiMaterial);
 		ImGui::Checkbox("Draw Suzanne", &isDrawSuzanne);
@@ -3245,13 +2441,13 @@ int WINAPI WinMain(
 
 			ImGui::DragFloat3(
 				"MultiMesh Translate",
-				&transformMultiMesh.translate.x,
+				&objectMultiMesh.GetTransform().translate.x,
 				0.01f
 			);
 
 			ImGui::DragFloat3(
 				"MultiMesh Scale",
-				&transformMultiMesh.scale.x,
+				&objectMultiMesh.GetTransform().scale.x,
 				0.01f,
 				0.01f,
 				10.0f
@@ -3259,17 +2455,17 @@ int WINAPI WinMain(
 
 			ImGui::SliderAngle(
 				"MultiMesh Rotate X",
-				&transformMultiMesh.rotate.x
+				&objectMultiMesh.GetTransform().rotate.x
 			);
 
 			ImGui::SliderAngle(
 				"MultiMesh Rotate Y",
-				&transformMultiMesh.rotate.y
+				&objectMultiMesh.GetTransform().rotate.y
 			);
 
 			ImGui::SliderAngle(
 				"MultiMesh Rotate Z",
-				&transformMultiMesh.rotate.z
+				&objectMultiMesh.GetTransform().rotate.z
 			);
 		}
 
@@ -3306,13 +2502,13 @@ int WINAPI WinMain(
 
 			ImGui::DragFloat3(
 				"MultiMaterial Translate",
-				&transformMultiMaterial.translate.x,
+				&objectMultiMaterial.GetTransform().translate.x,
 				0.01f
 			);
 
 			ImGui::DragFloat3(
 				"MultiMaterial Scale",
-				&transformMultiMaterial.scale.x,
+				&objectMultiMaterial.GetTransform().scale.x,
 				0.01f,
 				0.01f,
 				10.0f
@@ -3320,23 +2516,23 @@ int WINAPI WinMain(
 
 			ImGui::SliderAngle(
 				"MultiMaterial Rotate X",
-				&transformMultiMaterial.rotate.x
+				&objectMultiMaterial.GetTransform().rotate.x
 			);
 
 			ImGui::SliderAngle(
 				"MultiMaterial Rotate Y",
-				&transformMultiMaterial.rotate.y
+				&objectMultiMaterial.GetTransform().rotate.y
 			);
 
 			ImGui::SliderAngle(
 				"MultiMaterial Rotate Z",
-				&transformMultiMaterial.rotate.z
+				&objectMultiMaterial.GetTransform().rotate.z
 			);
 		}
 
 		ImGui::ColorEdit4("Color", &materialColor.x);
 		ImGui::Checkbox(
-			"Use Model Texture",
+			"Use Model Texture (Sphere)",
 			&useModelTexture
 		);
 
@@ -3350,13 +2546,13 @@ int WINAPI WinMain(
 
 			ImGui::DragFloat3(
 				"Plane Translate",
-				&transformPlane.translate.x,
+				&objectPlane.GetTransform().translate.x,
 				0.01f
 			);
 
 			ImGui::DragFloat3(
 				"Plane Scale",
-				&transformPlane.scale.x,
+				&objectPlane.GetTransform().scale.x,
 				0.01f,
 				0.01f,
 				10.0f
@@ -3364,17 +2560,17 @@ int WINAPI WinMain(
 
 			ImGui::SliderAngle(
 				"Plane Rotate X",
-				&transformPlane.rotate.x
+				&objectPlane.GetTransform().rotate.x
 			);
 
 			ImGui::SliderAngle(
 				"Plane Rotate Y",
-				&transformPlane.rotate.y
+				&objectPlane.GetTransform().rotate.y
 			);
 
 			ImGui::SliderAngle(
 				"Plane Rotate Z",
-				&transformPlane.rotate.z
+				&objectPlane.GetTransform().rotate.z
 			);
 		}
 
@@ -3417,83 +2613,6 @@ int WINAPI WinMain(
 		}
 
 		// ==============================
-		// Utah Teapot操作
-		// ==============================
-		if (ImGui::CollapsingHeader(
-			"Utah Teapot Transform",
-			ImGuiTreeNodeFlags_DefaultOpen
-		)) {
-			ImGui::DragFloat3(
-				"Teapot Translate",
-				&transformTeapot.translate.x,
-				0.01f
-			);
-
-			ImGui::DragFloat3(
-				"Teapot Scale",
-				&transformTeapot.scale.x,
-				0.01f,
-				0.001f,
-				10.0f
-			);
-
-			ImGui::SliderAngle(
-				"Teapot Rotate X",
-				&transformTeapot.rotate.x
-			);
-
-			ImGui::SliderAngle(
-				"Teapot Rotate Y",
-				&transformTeapot.rotate.y
-			);
-
-			ImGui::SliderAngle(
-				"Teapot Rotate Z",
-				&transformTeapot.rotate.z
-			);
-		}
-
-
-		// ==============================
-		// Stanford Bunny用 操作
-		// ==============================
-		if (ImGui::CollapsingHeader(
-			"Stanford Bunny Transform",
-			ImGuiTreeNodeFlags_DefaultOpen
-		)) {
-
-			ImGui::DragFloat3(
-				"Bunny Translate",
-				&transformBunny.translate.x,
-				0.01f
-			);
-
-			ImGui::DragFloat3(
-				"Bunny Scale",
-				&transformBunny.scale.x,
-				0.01f,
-				0.001f,
-				100.0f
-			);
-
-			ImGui::SliderAngle(
-				"Bunny Rotate X",
-				&transformBunny.rotate.x
-			);
-
-			ImGui::SliderAngle(
-				"Bunny Rotate Y",
-				&transformBunny.rotate.y
-			);
-
-			ImGui::SliderAngle(
-				"Bunny Rotate Z",
-				&transformBunny.rotate.z
-			);
-		}
-
-
-		// ==============================
 		// Suzanne操作
 		// ==============================
 		if (ImGui::CollapsingHeader(
@@ -3507,13 +2626,13 @@ int WINAPI WinMain(
 
 			ImGui::DragFloat3(
 				"Suzanne Translate",
-				&transformSuzanne.translate.x,
+				&objectSuzanne.GetTransform().translate.x,
 				0.01f
 			);
 
 			ImGui::DragFloat3(
 				"Suzanne Scale",
-				&transformSuzanne.scale.x,
+				&objectSuzanne.GetTransform().scale.x,
 				0.01f,
 				0.01f,
 				10.0f
@@ -3521,17 +2640,17 @@ int WINAPI WinMain(
 
 			ImGui::SliderAngle(
 				"Suzanne Rotate X",
-				&transformSuzanne.rotate.x
+				&objectSuzanne.GetTransform().rotate.x
 			);
 
 			ImGui::SliderAngle(
 				"Suzanne Rotate Y",
-				&transformSuzanne.rotate.y
+				&objectSuzanne.GetTransform().rotate.y
 			);
 
 			ImGui::SliderAngle(
 				"Suzanne Rotate Z",
-				&transformSuzanne.rotate.z
+				&objectSuzanne.GetTransform().rotate.z
 			);
 		}
 
@@ -3545,13 +2664,13 @@ int WINAPI WinMain(
 		)) {
 			ImGui::DragFloat3(
 				"Fence Translate",
-				&transformFence.translate.x,
+				&objectFence.GetTransform().translate.x,
 				0.01f
 			);
 
 			ImGui::DragFloat3(
 				"Fence Scale",
-				&transformFence.scale.x,
+				&objectFence.GetTransform().scale.x,
 				0.01f,
 				0.01f,
 				10.0f
@@ -3559,7 +2678,7 @@ int WINAPI WinMain(
 
 			ImGui::SliderAngle(
 				"Fence Rotate Y",
-				&transformFence.rotate.y
+				&objectFence.GetTransform().rotate.y
 			);
 		}
 
@@ -4213,12 +3332,7 @@ int WINAPI WinMain(
 
 
 
-		// ==========================================
-		// ImGui終了
-		// ==========================================
-
-		ImGui::Render();
-
+		// Model Inspectorの行列表示はObject3dの更新後に追加する。
 #endif
 		// ========================================
 		// Spriteの更新処理
@@ -4249,94 +3363,18 @@ int WINAPI WinMain(
 			spriteScreenHeight
 		);
 
-		// ==============================
-		// Material更新
-		// ==============================
-		materialData->color = materialColor;
-		materialData->lightingType = lightingType;
+		// 既存のImGui色・ライティング設定を各Object3dへ反映する。
+		Material objectMaterial{};
+		objectMaterial.color = materialColor;
+		objectMaterial.lightingType = lightingType;
+		objectMaterial.uvTransform = Matrix::MakeIdentity4x4();
+		Material suzanneMaterial = objectMaterial;
+		suzanneMaterial.color = suzanneColor;
 
-		// Suzanne専用Material更新
-		materialDataSuzanne->color = suzanneColor;
-		materialDataSuzanne->lightingType = lightingType;
-
-		// ==============================
-		// Plane World行列
-		// ==============================
-		Matrix4x4 worldMatrixPlane =
-			Matrix::MakeAffineMatrix(
-				transformPlane.scale,
-				transformPlane.rotate,
-				transformPlane.translate
-			);
-
-		// ==============================
-		// Sphere World行列
-		// ==============================
-		Matrix4x4 worldMatrixSphere =
-			Matrix::MakeAffineMatrix(
-				transformSphere.scale,
-				transformSphere.rotate,
-				transformSphere.translate
-			);
-
-		// ==============================
-		// Utah Teapot World行列
-		// ==============================
-		Matrix4x4 worldMatrixTeapot =
-			Matrix::MakeAffineMatrix(
-				transformTeapot.scale,
-				transformTeapot.rotate,
-				transformTeapot.translate
-			);
-
-		// 岩モデルのWorld行列
-		Matrix4x4 worldMatrixBlock = Matrix::MakeAffineMatrix(
-			transformBlock.scale, transformBlock.rotate, transformBlock.translate);
-
-		// ==============================
-		// Stanford Bunny World行列
-		// =============================
-
-		Matrix4x4 worldMatrixBunny =
-			Matrix::MakeAffineMatrix(
-				transformBunny.scale,
-				transformBunny.rotate,
-				transformBunny.translate
-			);
-
-
-
-
-		// ==============================
-		// MultiMesh World行列
-		// ==============================
-		Matrix4x4 worldMatrixMultiMesh =
-			Matrix::MakeAffineMatrix(
-				transformMultiMesh.scale,
-				transformMultiMesh.rotate,
-				transformMultiMesh.translate
-			);
-
-
-		// ==============================
-		// MultiMaterial World行列
-		// ==============================
-		Matrix4x4 worldMatrixMultiMaterial =
-			Matrix::MakeAffineMatrix(
-				transformMultiMaterial.scale,
-				transformMultiMaterial.rotate,
-				transformMultiMaterial.translate
-			);
-
-
-		// Suzanne
-		Matrix4x4 worldMatrixSuzanne =
-			Matrix::MakeAffineMatrix(
-				transformSuzanne.scale,
-				transformSuzanne.rotate,
-				transformSuzanne.translate
-			);
-
+		// Sphereは従来の専用CBVを使用する。
+		*materialData = objectMaterial;
+		const Matrix4x4 worldMatrixSphere = Matrix::MakeAffineMatrix(
+			transformSphere.scale, transformSphere.rotate, transformSphere.translate);
 		// ==============================
 		// カメラ切り替え
 		// ==============================
@@ -4392,563 +3430,89 @@ int WINAPI WinMain(
 			deltaTime
 		);
 
-		// ==============================
-		// Plane WVP
-		// ==============================
-		wvpDataPlane->World =
-			worldMatrixPlane;
+		// SphereのWorld/WVPだけは手続き生成側で更新する。
+		wvpDataSphere->World = worldMatrixSphere;
+		wvpDataSphere->WVP = Matrix::Multiply(worldMatrixSphere, viewProjectionMatrix);
 
-		wvpDataPlane->WVP =
-			Matrix::Multiply(
-				worldMatrixPlane,
-				viewProjectionMatrix
-			);
+		// 描画ON/OFFと岩破壊状態、モデル共有デモの隔離設定を維持する。
+		objectPlane.SetVisible(!isolateModelDemo && isDrawPlane);
+		objectBlock.SetVisible(!isolateModelDemo && isBlockIntact);
+		objectTeapot.SetVisible(isDrawTeapot);
+		objectBunny.SetVisible(isDrawBunny);
+		objectFence.SetVisible(!isolateModelDemo && isDrawFence);
+		objectMultiMesh.SetVisible(!isolateModelDemo && isDrawMultiMesh);
+		objectMultiMaterial.SetVisible(!isolateModelDemo && isDrawMultiMaterial);
+		objectSuzanne.SetVisible(!isolateModelDemo && isDrawSuzanne);
 
-		// ==============================
-		// Sphere WVP
-		// ==============================
-		wvpDataSphere->World =
-			worldMatrixSphere;
-
-		wvpDataSphere->WVP =
-			Matrix::Multiply(
-				worldMatrixSphere,
-				viewProjectionMatrix
-			);
-
-		// ==============================
-		// Utah Teapot WVP
-		// ==============================
-		wvpDataTeapot->World =
-			worldMatrixTeapot;
-
-		wvpDataTeapot->WVP =
-			Matrix::Multiply(
-				worldMatrixTeapot,
-				viewProjectionMatrix
-			);
-
-
-		// 岩モデルのWVP行列
-		wvpDataBlock->World = worldMatrixBlock;
-		wvpDataBlock->WVP = Matrix::Multiply(worldMatrixBlock, viewProjectionMatrix);
-
-		// ==============================
-		// Stanford Bunny WVP
-		// ==============================
-		wvpDataBunny->World =
-			worldMatrixBunny;
-
-		wvpDataBunny->WVP =
-			Matrix::Multiply(
-				worldMatrixBunny,
-				viewProjectionMatrix
-			);
-
-
-		// ==============================
-		// MultiMesh WVP
-		// ==============================
-		wvpDataMultiMesh->World =
-			worldMatrixMultiMesh;
-
-		wvpDataMultiMesh->WVP =
-			Matrix::Multiply(
-				worldMatrixMultiMesh,
-				viewProjectionMatrix
-			);
-
-
-		// ==============================
-		// MultiMaterial WVP
-		// ==============================
-		wvpDataMultiMaterial->World =
-			worldMatrixMultiMaterial;
-
-		wvpDataMultiMaterial->WVP =
-			Matrix::Multiply(
-				worldMatrixMultiMaterial,
-				viewProjectionMatrix
-			);
-
-
-		// Suzanne
-		wvpDataSuzanne->World = worldMatrixSuzanne;
-		wvpDataSuzanne->WVP =
-			Matrix::Multiply(
-				worldMatrixSuzanne,
-				viewProjectionMatrix
-			);
-
-		// Fence
-		Matrix4x4 worldMatrixFence =
-			Matrix::MakeAffineMatrix(
-				transformFence.scale,
-				transformFence.rotate,
-				transformFence.translate
-			);
-
-		Matrix4x4 worldViewProjectionMatrixFence =
-			Matrix::Multiply(
-				worldMatrixFence,
-				viewProjectionMatrix
-			);
-
-		wvpDataFence->WVP =
-			worldViewProjectionMatrixFence;
-
-		wvpDataFence->World =
-			worldMatrixFence;
-
-		//三角形の描画
-		commandList->RSSetViewports(1, &viewport);			// ビューポートの設定
-		commandList->RSSetScissorRects(1, &scissorRect);	// シザリング矩形の設定
-		//RootSignatureとPSOに設定してるけど別途設定が必要
-		commandList->SetGraphicsRootSignature(rootSignature.Get()); // RootSignatureの設定
-		commandList->SetPipelineState(graphicsPipelineState); // PSOの設定
-		commandList->IASetVertexBuffers(0, 1, &vertexBufferViewSphere);// 頂点バッファビューの設定
-		// インデックスを使用しない描画
-		commandList->IASetIndexBuffer(nullptr);
-		//形状を設定。PSOに設定しているものとはまた別。同じものを設定すると考えておけばいい
-		commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST); // トポロジの設定
-		//マテリアルCBufferの場所を設定
-		commandList->SetGraphicsRootConstantBufferView(0, materialResource->GetGPUVirtualAddress()); // Materialリソースの設定。RootParameterのShaderRegisterと合わせること
-		//WVP行列CBufferの場所を設定
-		commandList->SetGraphicsRootConstantBufferView(1, wvpResourceSphere->GetGPUVirtualAddress()); // WVPリソースの設定。RootParameterのShaderRegisterと合わせること
-		//DirectionalLight用の定数バッファ(CBV)をRootParameter[3]にセットする
-		commandList->SetGraphicsRootConstantBufferView(3, directionalLightResource->GetGPUVirtualAddress());
-		//SRVのDescriptorTableの先頭を設定。2はrootParamater[2]である
-		commandList->SetGraphicsRootDescriptorTable(2, useModelTexture ? textureSrvHandleGPU2 : textureSrvHandleGPU); // SRVの設定。RootParameterのShaderRegisterと合わせること
-		//描画！　(DrawCall/ドローコール)。　3頂点で一つのインスタンス。インスタンスについては今後
-		// ==========================================
-		// Sphere描画
-		// ==========================================
-		if (isDrawSphere) {
-
-			commandList->IASetVertexBuffers(
-				0,
-				1,
-				&vertexBufferViewSphere
-			);
-
-			commandList->IASetIndexBuffer(nullptr);
-
-			// Material
-			commandList->SetGraphicsRootConstantBufferView(
-				0,
-				materialResource->GetGPUVirtualAddress()
-			);
-
-			// Sphere専用WVP
-			commandList->SetGraphicsRootConstantBufferView(
-				1,
-				wvpResourceSphere->GetGPUVirtualAddress()
-			);
-
-			// Texture
-			commandList->SetGraphicsRootDescriptorTable(
-				2,
-				textureSrvHandleGPU
-			);
-
-			// Light
-			commandList->SetGraphicsRootConstantBufferView(
-				3,
-				directionalLightResource->GetGPUVirtualAddress()
-			);
-
-			commandList->DrawInstanced(
-				kVertexCount,
-				1,
-				0,
-				0
-			);
+		// World・WVP・MaterialのGPU転送はObject3dが担当する。
+		for (const auto& entry : objects) {
+			entry.object->SetMaterial(entry.object == &objectSuzanne
+				? suzanneMaterial : objectMaterial);
+			entry.object->Update(viewProjectionMatrix);
 		}
 
-		// ==========================================
-		// Plane描画
-		// ==========================================
-		if (isDrawPlane) {
-			commandList->IASetVertexBuffers(
-				0,
-				1,
-				&vertexBufferViewPlane
-			);
-
-			commandList->IASetIndexBuffer(nullptr);
-
-			commandList->SetGraphicsRootConstantBufferView(
-				0,
-				materialResource->GetGPUVirtualAddress()
-			);
-
-			commandList->SetGraphicsRootConstantBufferView(
-				1,
-				wvpResourcePlane->GetGPUVirtualAddress()
-			);
-
-			commandList->SetGraphicsRootDescriptorTable(
-				2,
-				textureSrvHandleGPU2
-			);
-
-			commandList->SetGraphicsRootConstantBufferView(
-				3,
-				directionalLightResource->GetGPUVirtualAddress()
-			);
-
-			commandList->DrawInstanced(
-				static_cast<UINT>(modelDataPlane.vertices.size()),
-				1,
-				0,
-				0
-			);
-		}
-
-		// ==========================================
-		// 破壊前の岩モデルを描画
-		// ==========================================
-		if (isBlockIntact) {
-			commandList->IASetVertexBuffers(0, 1, &vertexBufferViewBlock);
-			commandList->IASetIndexBuffer(nullptr);
-			commandList->SetGraphicsRootConstantBufferView(
-				0, materialResource->GetGPUVirtualAddress());
-			commandList->SetGraphicsRootConstantBufferView(
-				1, wvpResourceBlock->GetGPUVirtualAddress());
-			// block.mtl が指定する block.png を使用
-			commandList->SetGraphicsRootDescriptorTable(2, textureSrvHandleGPUBlock);
-			commandList->SetGraphicsRootConstantBufferView(
-				3, directionalLightResource->GetGPUVirtualAddress());
-			commandList->DrawInstanced(
-				static_cast<UINT>(modelDataBlock.vertices.size()), 1, 0, 0);
-		}
-
-		// ==========================================
-		// Utah Teapot描画
-		// ==========================================
-		if (isDrawTeapot) {
-
-			commandList->IASetVertexBuffers(
-				0,
-				1,
-				&vertexBufferViewTeapot
-			);
-
-			commandList->IASetIndexBuffer(nullptr);
-
-			// Material
-			commandList->SetGraphicsRootConstantBufferView(
-				0,
-				materialResource->GetGPUVirtualAddress()
-			);
-
-			// Teapot専用WVP
-			commandList->SetGraphicsRootConstantBufferView(
-				1,
-				wvpResourceTeapot->GetGPUVirtualAddress()
-			);
-
-			// Teapot専用checkerBoardテクスチャ
-			commandList->SetGraphicsRootDescriptorTable(
-				2,
-				textureSrvHandleGPUTeapot
-			);
-
-			// Light
-			commandList->SetGraphicsRootConstantBufferView(
-				3,
-				directionalLightResource->GetGPUVirtualAddress()
-			);
-
-			commandList->DrawInstanced(
-				static_cast<UINT>(
-					modelDataTeapot.vertices.size()
-					),
-				1,
-				0,
-				0
-			);
-		}
-
-		commandList->SetGraphicsRootDescriptorTable(2, textureSrvHandleGPU);
-
-
-		// ==========================================
-		// Stanford Bunny描画
-		// ==========================================
-		if (isDrawBunny) {
-
-			commandList->IASetVertexBuffers(
-				0,
-				1,
-				&vertexBufferViewBunny
-			);
-
-			commandList->IASetIndexBuffer(nullptr);
-
-			// Material
-			commandList->SetGraphicsRootConstantBufferView(
-				0,
-				materialResource->GetGPUVirtualAddress()
-			);
-
-			// Bunny専用WVP
-			commandList->SetGraphicsRootConstantBufferView(
-				1,
-				wvpResourceBunny->GetGPUVirtualAddress()
-			);
-
-			// Bunny専用Texture
-			commandList->SetGraphicsRootDescriptorTable(
-				2,
-				textureSrvHandleGPUBunny
-			);
-
-			// DirectionalLight
-			commandList->SetGraphicsRootConstantBufferView(
-				3,
-				directionalLightResource->GetGPUVirtualAddress()
-			);
-
-			commandList->DrawInstanced(
-				static_cast<UINT>(
-					modelDataBunny.vertices.size()
-					),
-				1,
-				0,
-				0
-			);
-		}
-
-		// ==========================================
-		// Fence描画
-		// ==========================================
-		if (isDrawFence) {
-
-			commandList->IASetVertexBuffers(
-				0,
-				1,
-				&vertexBufferViewFence
-			);
-
-			commandList->IASetIndexBuffer(nullptr);
-
-			// Material
-			commandList->SetGraphicsRootConstantBufferView(
-				0,
-				materialResource->GetGPUVirtualAddress()
-			);
-
-			// Fence用WVP
-			commandList->SetGraphicsRootConstantBufferView(
-				1,
-				wvpResourceFence->GetGPUVirtualAddress()
-			);
-
-			// Fence専用Texture
-			commandList->SetGraphicsRootDescriptorTable(
-				2,
-				textureSrvHandleGPUFence
-			);
-
-			// DirectionalLight
-			commandList->SetGraphicsRootConstantBufferView(
-				3,
-				directionalLightResource->GetGPUVirtualAddress()
-			);
-
-			commandList->DrawInstanced(
-				static_cast<UINT>(
-					modelDataFence.vertices.size()
-					),
-				1,
-				0,
-				0
-			);
-		}
-
-		// ==========================================
-		// MultiMesh描画
-		// Meshごとに独立したVertexBufferを設定する
-		// ==========================================
-		if (isDrawMultiMesh) {
-			commandList->SetGraphicsRootSignature(
-				rootSignature.Get()
-			);
-
-			commandList->SetPipelineState(
-				graphicsPipelineState
-			);
-
-			commandList->IASetPrimitiveTopology(
-				D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST
-			);
-
-			commandList->IASetIndexBuffer(nullptr);
-
-			// 全Mesh共通Material
-			commandList->SetGraphicsRootConstantBufferView(
-				0,
-				materialResource->GetGPUVirtualAddress()
-			);
-
-			// 全Mesh共通Transform
-			commandList->SetGraphicsRootConstantBufferView(
-				1,
-				wvpResourceMultiMesh->GetGPUVirtualAddress()
-			);
-
-			// multiMesh.mtlはuvChecker.pngを使用
-			commandList->SetGraphicsRootDescriptorTable(
-				2,
-				textureSrvHandleGPU
-			);
-
-			commandList->SetGraphicsRootConstantBufferView(
-				3,
-				directionalLightResource->
-				GetGPUVirtualAddress()
-			);
-
-			for (
-				const MeshData& mesh :
-				modelDataMultiMesh.meshes
-				) {
-				commandList->IASetVertexBuffers(
-					0,
-					1,
-					&mesh.vertexBufferView
-				);
-
-				commandList->DrawInstanced(
-					static_cast<UINT>(
-						mesh.vertices.size()
-						),
-					1,
-					0,
-					0
-				);
+#ifdef USE_IMGUI
+		// 更新済みの実際のWorldを表示する。同じウィンドウへ追記してからRenderする。
+		if (ImGui::Begin("Model Inspector")) {
+			ImGui::SeparatorText("Live model sharing");
+			const Model* modelA = modelManager.GetModel(objectTeapot.GetModelHandle());
+			const Model* modelB = modelManager.GetModel(objectBunny.GetModelHandle());
+			const auto vbA = modelA ? modelA->GetVertexBufferView().BufferLocation : 0;
+			const auto vbB = modelB ? modelB->GetVertexBufferView().BufferLocation : 0;
+			ImGui::Text("A handle: %u / B handle: %u",
+				objectTeapot.GetModelHandle(), objectBunny.GetModelHandle());
+			ImGui::Text("Same Model: %s", modelA && modelA == modelB ? "YES" : "NO");
+			ImGui::Text("Shared vertex buffer: %s", vbA && vbA == vbB ? "YES" : "NO");
+			ImGui::Text("Separate World storage: %s",
+				&objectTeapot.GetWorldMatrix() != &objectBunny.GetWorldMatrix() ? "YES" : "NO");
+			if (ImGui::TreeNode("GPU vertex buffer details")) {
+				ImGui::Text("A: 0x%llX (%u vertices)",
+					static_cast<unsigned long long>(vbA), modelA ? modelA->GetVertexCount() : 0u);
+				ImGui::Text("B: 0x%llX (%u vertices)",
+					static_cast<unsigned long long>(vbB), modelB ? modelB->GetVertexCount() : 0u);
+				ImGui::TreePop();
 			}
+			const auto drawWorld = [](const char* label, const Object3d& object) {
+				const Matrix4x4& world = object.GetWorldMatrix();
+				if (ImGui::CollapsingHeader(label, ImGuiTreeNodeFlags_DefaultOpen)) {
+					ImGui::Text("World position: %.2f, %.2f, %.2f", world.m[3][0], world.m[3][1], world.m[3][2]);
+					for (int row = 0; row < 4; ++row) {
+						ImGui::Text("%8.3f %8.3f %8.3f %8.3f",
+							world.m[row][0], world.m[row][1], world.m[row][2], world.m[row][3]);
+					}
+				}
+				};
+			drawWorld("Object A World Matrix", objectTeapot);
+			drawWorld("Object B World Matrix", objectBunny);
 		}
+		ImGui::End();
+		ImGui::Render();
+#endif
 
+		// ビューポートとシザーは共通設定。
+		commandList->RSSetViewports(1, &viewport);
+		commandList->RSSetScissorRects(1, &scissorRect);
+		const auto lightAddress = directionalLightResource->GetGPUVirtualAddress();
 
-		// ==========================================
-		// MultiMaterial描画
-		// MeshごとにVertexBufferとTextureを切り替える
-		// ==========================================
-		if (isDrawMultiMaterial) {
-			commandList->SetGraphicsRootSignature(
-				rootSignature.Get()
-			);
-
-			commandList->SetPipelineState(
-				graphicsPipelineState
-			);
-
-			commandList->IASetPrimitiveTopology(
-				D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST
-			);
-
+		// Sphereは手続き生成モデルのため、従来の描画を維持する。
+		if (!isolateModelDemo && isDrawSphere) {
+			object3dCommon.PreDraw(commandList);
+			commandList->IASetVertexBuffers(0, 1, &vertexBufferViewSphere);
 			commandList->IASetIndexBuffer(nullptr);
-
-			commandList->SetGraphicsRootConstantBufferView(
-				0,
-				materialResource->GetGPUVirtualAddress()
-			);
-
-			commandList->SetGraphicsRootConstantBufferView(
-				1,
-				wvpResourceMultiMaterial->
-				GetGPUVirtualAddress()
-			);
-
-			commandList->SetGraphicsRootConstantBufferView(
-				3,
-				directionalLightResource->
-				GetGPUVirtualAddress()
-			);
-
-			for (
-				const MeshData& mesh :
-				modelDataMultiMaterial.meshes
-				) {
-				assert(
-					mesh.materialIndex <
-					modelDataMultiMaterial.materials.size()
-				);
-
-				const MaterialData& material =
-					modelDataMultiMaterial.materials[
-						mesh.materialIndex
-					];
-
-				const auto textureHandle = textureManager.GetGPUHandle(material.texture);
-
-				commandList->
-					SetGraphicsRootDescriptorTable(
-						2,
-						textureHandle
-					);
-
-				commandList->IASetVertexBuffers(
-					0,
-					1,
-					&mesh.vertexBufferView
-				);
-
-				commandList->DrawInstanced(
-					static_cast<UINT>(
-						mesh.vertices.size()
-						),
-					1,
-					0,
-					0
-				);
-			}
+			commandList->SetGraphicsRootConstantBufferView(0, materialResource->GetGPUVirtualAddress());
+			commandList->SetGraphicsRootConstantBufferView(1, wvpResourceSphere->GetGPUVirtualAddress());
+			commandList->SetGraphicsRootDescriptorTable(2,
+				useModelTexture ? textureSrvHandleGPU2 : textureSrvHandleGPU);
+			commandList->SetGraphicsRootConstantBufferView(3, lightAddress);
+			commandList->DrawInstanced(kVertexCount, 1, 0, 0);
 		}
 
-
-		// ==========================================
-		// Suzanne描画（UVなし専用Pipeline）
-		// ==========================================
-		if (isDrawSuzanne) {
-			commandList->SetGraphicsRootSignature(rootSignatureSuzanne.Get());
-			commandList->SetPipelineState(graphicsPipelineStateSuzanne.Get());
-			commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-			commandList->IASetVertexBuffers(0, 1, &vertexBufferViewSuzanne);
-			commandList->IASetIndexBuffer(nullptr);
-
-			// Suzanne専用Material : b0
-			commandList->SetGraphicsRootConstantBufferView(
-				0,
-				materialResourceSuzanne->GetGPUVirtualAddress()
-			);
-
-			// TransformationMatrix : b1 (VS)
-			commandList->SetGraphicsRootConstantBufferView(
-				1,
-				wvpResourceSuzanne->GetGPUVirtualAddress()
-			);
-
-			// DirectionalLight : b1 (PS)
-			commandList->SetGraphicsRootConstantBufferView(
-				2,
-				directionalLightResource->GetGPUVirtualAddress()
-			);
-
-			commandList->DrawInstanced(
-				static_cast<UINT>(modelDataSuzanne.size()),
-				1,
-				0,
-				0
-			);
-
-			// 後続の通常モデル・Sprite用設定へ戻す
-			commandList->SetGraphicsRootSignature(rootSignature.Get());
-			commandList->SetPipelineState(graphicsPipelineState);
+		// 全OBJを共通のDrawで描画。モデル形式に応じたPSO・SRVはObject3dが設定。
+		for (const auto& entry : objects) {
+			entry.object->Draw(commandList, lightAddress);
 		}
-
-
+		// UVなしモデルの後も、従来の通常3D設定へ戻す。
+		object3dCommon.PreDraw(commandList);
 		// ==========================================
 		// ParticleManagerによる描画
 		// ==========================================
@@ -4956,42 +3520,42 @@ int WINAPI WinMain(
 		// ========================================
 		// 岩破壊Particle描画
 		// ========================================
-		particleManager.Draw(
-			commandList,
-			vertexBufferViewPlane,
-			static_cast<UINT>(
-				modelDataPlane.vertices.size()
-				),
-			textureSrvHandleGPURock
-		);
+		if (!isolateModelDemo) {
+			particleManager.Draw(
+				commandList,
+				vertexBufferViewPlane,
+				modelPlane.GetVertexCount(),
+				textureSrvHandleGPURock
+			);
 
 
 
-		// ========================================
-		// Sprite描画
-		// ========================================
+			// ========================================
+			// Sprite描画
+			// ========================================
 
-		// 共通のライトリソース
-		const D3D12_GPU_VIRTUAL_ADDRESS spriteLightAddress =
-			directionalLightResource->GetGPUVirtualAddress();
+			// 共通のライトリソース
+			const D3D12_GPU_VIRTUAL_ADDRESS spriteLightAddress =
+				directionalLightResource->GetGPUVirtualAddress();
 
-		// Sprite1の描画
-		sprite.Draw(
-			commandList,
-			spriteLightAddress
-		);
+			// Sprite1の描画
+			sprite.Draw(
+				commandList,
+				spriteLightAddress
+			);
 
-		// Sprite2の描画
-		sprite2.Draw(
-			commandList,
-			spriteLightAddress
-		);
+			// Sprite2の描画
+			sprite2.Draw(
+				commandList,
+				spriteLightAddress
+			);
 
-		// Sprite3の描画
-		sprite3.Draw(
-			commandList,
-			spriteLightAddress
-		);
+			// Sprite3の描画
+			sprite3.Draw(
+				commandList,
+				spriteLightAddress
+			);
+		}
 
 
 
@@ -5050,6 +3614,7 @@ int WINAPI WinMain(
 
 	// FenceEventはDirectXCommon::Finalize()で解放
 
+	modelManager.Finalize();
 	textureManager.Finalize();
 	srvManager.Finalize();
 	Log(logStream, "Application End");

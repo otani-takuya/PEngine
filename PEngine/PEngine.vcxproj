@@ -172,6 +172,9 @@ copy "$(windowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxil.dll" "$(TargetDir)dx
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</ExcludedFromBuild>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Development|x64'">true</ExcludedFromBuild>
     </ClCompile>
+    <ClCompile Include="Engine\Graphics\Model\ModelLoaderMaterial.cpp" />
+    <ClCompile Include="Engine\Graphics\Model\ModelLoaderNoUV.cpp" />
+    <ClCompile Include="Engine\Graphics\Model\ModelManager.cpp" />
     <ClCompile Include="Engine\Graphics\Resource\BufferFactory.cpp" />
     <ClCompile Include="Engine\Graphics\Camera\DebugCamera.cpp" />
     <ClCompile Include="Engine\Graphics\DirectX\DirectXCommon.cpp" />
@@ -183,6 +186,9 @@ copy "$(windowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxil.dll" "$(TargetDir)dx
     </ClCompile>
     <ClCompile Include="Engine\Math\Matrix.cpp" />
     <ClCompile Include="Editor\Particle\ParticleEditor.cpp" />
+    <ClCompile Include="Engine\Renderer\Object3d\Object3dCommon.cpp" />
+    <ClCompile Include="Engine\Renderer\Object3d\Object3dResource.cpp" />
+    <ClCompile Include="Engine\Renderer\Object3d\Object3dUpdate.cpp" />
     <ClCompile Include="Engine\Renderer\Particle\ParticleManager.cpp" />
     <ClCompile Include="Engine\Platform\Windows\WinApp.cpp" />
     <ClCompile Include="Engine\Renderer\Sprite\SpriteCommon.cpp" />
@@ -192,6 +198,9 @@ copy "$(windowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxil.dll" "$(TargetDir)dx
     <ClCompile Include="Engine\Graphics\Descriptor\SrvManager.cpp" />
     <ClCompile Include="Engine\Graphics\Texture\TextureLoader.cpp" />
     <ClCompile Include="Engine\Graphics\Texture\TextureManager.cpp" />
+    <ClCompile Include="Engine\Graphics\Model\ModelLoader.cpp" />
+    <ClCompile Include="Engine\Graphics\Model\Model.cpp" />
+    <ClCompile Include="Engine\Renderer\Object3d\Object3d.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include=".editorconfig" />
@@ -243,6 +252,9 @@ copy "$(windowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxil.dll" "$(TargetDir)dx
     <ClInclude Include="..\externals\imgui\imstb_rectpack.h" />
     <ClInclude Include="..\externals\imgui\imstb_textedit.h" />
     <ClInclude Include="..\externals\imgui\imstb_truetype.h" />
+    <ClInclude Include="Engine\Graphics\Model\ModelData.h" />
+    <ClInclude Include="Engine\Graphics\Model\ModelHandle.h" />
+    <ClInclude Include="Engine\Graphics\Model\ModelManager.h" />
     <ClInclude Include="Engine\Graphics\Resource\BufferFactory.h" />
     <ClInclude Include="Engine\Graphics\Camera\DebugCamera.h" />
     <ClInclude Include="Engine\Graphics\Common\GraphicsTypes.h" />
@@ -253,6 +265,7 @@ copy "$(windowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxil.dll" "$(TargetDir)dx
     <ClInclude Include="Engine\Math\Transform.h" />
     <ClInclude Include="Engine\Platform\Input\Input.h" />
     <ClInclude Include="Engine\Math\Matrix.h" />
+    <ClInclude Include="Engine\Renderer\Object3d\Object3dCommon.h" />
     <ClInclude Include="Engine\Renderer\Particle\ParticleData.h" />
     <ClInclude Include="Editor\Particle\ParticleEditor.h" />
     <ClInclude Include="Engine\Renderer\Particle\ParticleManager.h" />
@@ -262,6 +275,9 @@ copy "$(windowsSdkDir)bin\$(TargetPlatformVersion)\x64\dxil.dll" "$(TargetDir)dx
     <ClInclude Include="Engine\Graphics\Descriptor\SrvManager.h" />
     <ClInclude Include="Engine\Graphics\Texture\TextureLoader.h" />
     <ClInclude Include="Engine\Graphics\Texture\TextureManager.h" />
+    <ClInclude Include="Engine\Graphics\Model\ModelLoader.h" />
+    <ClInclude Include="Engine\Graphics\Model\Model.h" />
+    <ClInclude Include="Engine\Renderer\Object3d\Object3d.h" />
   </ItemGroup>
   <ItemGroup>
     <Text Include="..\externals\imgui\LICENSE.txt" />
