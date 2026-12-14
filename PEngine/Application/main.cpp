@@ -97,9 +97,9 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
 #include "DebugCamera.h"
 #include "GraphicsTypes.h"
 #include "BufferFactory.h"
-#include "Engine/Graphics/Descriptor/SrvManager.h"
+#include "SrvManager.h"
 #include "TextureManager.h"
-#include "Engine/Graphics/Model/ModelManager.h"
+#include "ModelManager.h"
 
 // ==============================
 // PEngine - Renderer
@@ -108,14 +108,17 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
 #include "ParticleManager.h"
 #include "SpriteCommon.h"
 #include "Sprite.h"
-#include "Engine/Renderer/Object3d/Object3dCommon.h"
-#include "Engine/Renderer/Object3d/Object3d.h"
+#include "Object3dCommon.h"
+#include "Object3d.h"
 
 // ==============================
 // PEngine - Editor
 // ==============================
 
 #include "ParticleEditor.h"
+#ifdef USE_IMGUI
+#include "TextureInspector.h"
+#endif
 
 // ==============================
 // PEngine - Core
@@ -2044,6 +2047,9 @@ int WINAPI WinMain(
 		srvManager.GetGPUHandle(kImGuiSrvIndex));
 	ImGuiIO& io = ImGui::GetIO();
 	io.Fonts->Build();
+
+	// STEP 4-3: デバッグ専用のテクスチャ確認UI。
+	TextureInspector textureInspector;
 #endif
 
 	// ==========================================
@@ -2274,6 +2280,10 @@ int WINAPI WinMain(
 		// Particle Editor
 		// ========================================
 		particleEditor.Draw();
+
+		// 読み込み済み画像を同じSRVでImGuiへ表示する。
+		textureInspector.Draw(textureManager, srvManager, requiredTextures,
+			srvDescriptorheap.Get(), kImGuiSrvIndex, kParticleInstancingSrvIndex);
 
 		// ========================================
 		// 操作説明ウィンドウ
