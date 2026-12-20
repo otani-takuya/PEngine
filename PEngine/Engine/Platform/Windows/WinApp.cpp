@@ -1,17 +1,6 @@
 #include "WinApp.h"
+#include "Engine/Debug/ImGui/ImGuiManager.h"
 #include <cassert>
-
-#ifdef USE_IMGUI
-#include "externals/imgui/imgui.h"
-#include "externals/imgui/imgui_impl_win32.h"
-
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
-	HWND hwnd,
-	UINT msg,
-	WPARAM wParam,
-	LPARAM lParam
-);
-#endif
 
 
 void WinApp::Initialize() {
@@ -50,7 +39,7 @@ void WinApp::Initialize() {
 
 	hwnd_ = CreateWindow(
 		wc_.lpszClassName,
-		L"LE2C_06_オオタニ_タクヤ",
+		L"PEngine",
 		WS_OVERLAPPEDWINDOW,
 		CW_USEDEFAULT,
 		CW_USEDEFAULT,
@@ -69,6 +58,10 @@ void WinApp::Initialize() {
 
 
 void WinApp::Finalize() {
+
+	// ウィンドウ破棄中にもメッセージが発生するため、先に転送を解除する。
+	// ImGuiManager自体の終了・破棄は所有者（main.cpp）が担当する。
+	SetImGuiManager(nullptr);
 
 	if (hwnd_ != nullptr) {
 		DestroyWindow(hwnd_);
@@ -171,20 +164,42 @@ LRESULT CALLBACK WinApp::WindowProc(
 				);
 	}
 
+	// ==============================
+	// ImGuiManagerへのメッセージ転送
+	// ==============================
 
-#ifdef USE_IMGUI
-
-	if (ImGui_ImplWin32_WndProcHandler(
-		hwnd,
-		msg,
-		wparam,
-		lparam
-	)) {
-		return true;
+	// ウィンドウ生成時や終了時には未登録の場合がある。
+	// 非Debug構成でもHandleMessageは0を返すため、条件コンパイルは不要。
+	LRESULT imguiResult = 0;
+	if (winApp != nullptr && winApp->imguiManager_ != nullptr) {
+		imguiResult = winApp->imguiManager_->HandleMessage(
+			hwnd, msg, wparam, lparam
+		);
 	}
 
-#endif
+	// ==============================
+	// ウィンドウの破棄処理
+	// ==============================
 
+	// ImGuiの戻り値にかかわらず、ウィンドウの終了処理は必ず行う。
+	if (msg == WM_DESTROY) {
+		PostQuitMessage(0);
+		return 0;
+	}
+
+	if (msg == WM_NCDESTROY) {
+		// 既に破棄されたHWNDをFinalizeで再利用しない。
+		if (winApp != nullptr && winApp->hwnd_ == hwnd) {
+			winApp->hwnd_ = nullptr;
+		}
+		SetWindowLongPtr(hwnd, GWLP_USERDATA, 0);
+		return DefWindowProc(hwnd, msg, wparam, lparam);
+	}
+
+	// バックエンドが処理済みの場合は、そのLRESULTをそのまま返す。
+	if (imguiResult != 0) {
+		return imguiResult;
+	}
 
 	switch (msg) {
 
@@ -199,13 +214,6 @@ LRESULT CALLBACK WinApp::WindowProc(
 				static_cast<float>(wheel) /
 				static_cast<float>(WHEEL_DELTA);
 		}
-
-		return 0;
-
-
-	case WM_DESTROY:
-
-		PostQuitMessage(0);
 
 		return 0;
 	}

@@ -3,6 +3,8 @@
 #include <Windows.h>
 #include <cstdint>
 
+class ImGuiManager;
+
 class WinApp {
 public:
 
@@ -12,8 +14,22 @@ public:
 	void Initialize();
 	void Finalize();
 
+	// ウィンドウハンドル取得
 	HWND GetHwnd() const {
 		return hwnd_;
+	}
+
+	// インスタンスハンドル取得
+	HINSTANCE GetHInstance() const {
+		return wc_.hInstance;
+	}
+
+	/// <summary>
+	/// Windowsメッセージの転送先を登録する。所有権は呼び出し元にある。
+	/// ImGui初期化後に登録し、終了・破棄前にはnullptrを渡して解除する。
+	/// </summary>
+	void SetImGuiManager(ImGuiManager* manager) noexcept {
+		imguiManager_ = manager;
 	}
 
 	// ホイール入力取得
@@ -39,11 +55,6 @@ public:
 		return hasProcessedMessage_;
 	}
 
-	// アプリケーションインスタンスを取得
-	HINSTANCE GetHInstance() const {
-		return wc_.hInstance;
-	}
-
 private:
 
 	static LRESULT CALLBACK WindowProc(
@@ -57,6 +68,9 @@ private:
 
 	HWND hwnd_ = nullptr;
 	WNDCLASS wc_{};
+
+	// ImGuiManagerは借用のみ。未登録・解除済みなら転送しない。
+	ImGuiManager* imguiManager_ = nullptr;
 
 	float wheelDelta_ = 0.0f;
 

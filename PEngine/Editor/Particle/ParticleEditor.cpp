@@ -139,7 +139,7 @@ void ParticleEditor::Draw() {
             "Mode",
             &currentMode,
             modeNames,
-            IM_ARRAYSIZE(modeNames)
+            IM_COUNTOF(modeNames)
         )) {
             particleManager_->SetParticleMode(
                 static_cast<ParticleManager::ParticleMode>(
@@ -606,7 +606,7 @@ void ParticleEditor::Draw() {
             "Billboard Type",
             &billboardType_,
             billboardNames,
-            IM_ARRAYSIZE(billboardNames)
+            IM_COUNTOF(billboardNames)
         )) {
             particleManager_->SetBillboardType(
                 static_cast<ParticleManager::BillboardType>(

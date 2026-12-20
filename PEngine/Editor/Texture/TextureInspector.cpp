@@ -2,9 +2,10 @@
 
 #ifdef USE_IMGUI
 
+#include "Engine/Debug/ImGui/ImGuiManager.h"
 #include "Engine/Graphics/Descriptor/SrvManager.h"
 #include "Engine/Graphics/Texture/TextureManager.h"
-#include "../../externals/imgui/imgui.h"
+#include "externals/imgui/imgui.h"
 
 #include <algorithm>
 #include <vector>
@@ -18,18 +19,17 @@ namespace {
     }
 
     // ImGuiが使用するヒープ内の正しいSRVであるかを確認する。
-    // CPU/GPUハンドルの両方を比較し、予約領域との衝突も検査する。
+    // 実際の共有先とCPU/GPUハンドルを照合し、他の所有者との衝突も検査する。
     bool IsSharedTextureSrv(
         const TextureData& texture,
         const SrvManager& srvs,
-        ID3D12DescriptorHeap* imguiHeap,
-        uint32_t imguiSrvIndex,
+        const ImGuiManager& imgui,
         uint32_t particleSrvIndex
     ) noexcept {
         const uint32_t index = texture.srvIndex;
         return texture.IsValid() && srvs.IsInitialized() &&
-            imguiHeap && srvs.GetDescriptorHeap() == imguiHeap &&
-            index != imguiSrvIndex && index != particleSrvIndex &&
+            imgui.IsUsingSrvManager(srvs) && srvs.GetDescriptorHeap() &&
+            !imgui.OwnsSrv(index) && index != particleSrvIndex &&
             srvs.IsAllocated(index) &&
             srvs.GetCPUHandle(index).ptr == texture.srvHandleCPU.ptr &&
             srvs.GetGPUHandle(index).ptr == texture.srvHandleGPU.ptr;
@@ -41,8 +41,7 @@ void TextureInspector::Draw(
     const TextureManager& textures,
     const SrvManager& srvs,
     std::span<const TextureHandle> startupTextures,
-    ID3D12DescriptorHeap* imguiHeap,
-    uint32_t imguiSrvIndex,
+    const ImGuiManager& imgui,
     uint32_t particleSrvIndex
 ) {
     ImGui::SetNextWindowSize(ImVec2(420.0f, 500.0f), ImGuiCond_FirstUseEver);
@@ -51,7 +50,8 @@ void TextureInspector::Draw(
         ImGui::Text("SRV Heap Capacity: %u", srvs.GetCapacity());
         ImGui::Text("SRV Used / Reserved: %u", srvs.GetUsedCount());
         ImGui::Text("SRV Free: %u", srvs.GetAvailableCount());
-        ImGui::Text("ImGui SRV Index: %u", imguiSrvIndex);
+        ImGui::TextUnformatted("ImGui SRV Allocation: Dynamic");
+        ImGui::Text("ImGui Allocated SRVs: %u", imgui.GetAllocatedSrvCount());
         ImGui::Text("Particle SRV Index: %u", particleSrvIndex);
         ImGui::Text("New texture loading: %s",
             textures.IsLoadingEnabled() ? "ENABLED" : "LOCKED");
@@ -106,9 +106,8 @@ void TextureInspector::Draw(
 
             // TextureManagerから既存のGPUハンドルを取得する。
             const auto gpuHandle = textures.GetGPUHandle(selected_);
-            const bool shared = IsSharedTextureSrv(*current, srvs, imguiHeap,
-                imguiSrvIndex, particleSrvIndex) &&
-                gpuHandle.ptr == current->srvHandleGPU.ptr;
+            const bool shared = IsSharedTextureSrv(*current, srvs, imgui, particleSrvIndex) &&
+                gpuHandle.ptr != 0 && gpuHandle.ptr == current->srvHandleGPU.ptr;
             ImGui::Text("GPU SRV: 0x%llX", static_cast<unsigned long long>(gpuHandle.ptr));
             ImGui::TextColored(shared ? ImVec4(0.3f, 0.9f, 0.5f, 1.0f) :
                 ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
@@ -124,9 +123,10 @@ void TextureInspector::Draw(
                 const float scale = (std::min)(1.0f,
                     (std::min)(maxWidth / width, 260.0f / height));
 
-                // DX12バックエンドではImTextureIDにGPU descriptor handleを渡す。
+                // 最新版では既存GPUハンドルをImTextureRefで参照する。
                 // 新規SRVの作成・コピー・画像ロードは不要。
-                ImGui::Image((ImTextureID)gpuHandle.ptr,
+                const ImTextureRef textureRef(static_cast<ImTextureID>(gpuHandle.ptr));
+                ImGui::Image(textureRef,
                     ImVec2(width * scale, height * scale));
             }
             else {

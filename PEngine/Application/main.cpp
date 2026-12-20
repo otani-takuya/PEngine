@@ -16,6 +16,7 @@
 #include <cstring>
 #include <iterator>
 #include <utility>
+#include <cstdlib>
 
 // ==============================
 // Windows
@@ -60,19 +61,11 @@
 // ImGui
 // ==============================
 
+#include "Engine/Debug/ImGui/ImGuiManager.h"
+
+// 個別のデバッグUIを構築する場合にのみ公式APIを使用する。
 #ifdef USE_IMGUI
-
 #include "../externals/imgui/imgui.h"
-#include "../externals/imgui/imgui_impl_dx12.h"
-#include "../externals/imgui/imgui_impl_win32.h"
-
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
-	HWND hwnd,
-	UINT msg,
-	WPARAM wParam,
-	LPARAM lParam
-);
-
 #endif
 
 // ==============================
@@ -97,9 +90,9 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
 #include "DebugCamera.h"
 #include "GraphicsTypes.h"
 #include "BufferFactory.h"
-#include "SrvManager.h"
+#include "Engine/Graphics/Descriptor/SrvManager.h"
 #include "TextureManager.h"
-#include "ModelManager.h"
+#include "Engine/Graphics/Model/ModelManager.h"
 
 // ==============================
 // PEngine - Renderer
@@ -108,8 +101,8 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
 #include "ParticleManager.h"
 #include "SpriteCommon.h"
 #include "Sprite.h"
-#include "Object3dCommon.h"
-#include "Object3d.h"
+#include "Engine/Renderer/Object3d/Object3dCommon.h"
+#include "Engine/Renderer/Object3d/Object3d.h"
 
 // ==============================
 // PEngine - Editor
@@ -117,7 +110,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
 
 #include "ParticleEditor.h"
 #ifdef USE_IMGUI
-#include "TextureInspector.h"
+#include "Editor/Texture/TextureInspector.h"
 #endif
 
 // ==============================
@@ -1805,12 +1798,11 @@ int WINAPI WinMain(
 	// ImGuiとParticleとテクスチャで1つのSRVヒープを共有する。
 	auto srvDescriptorheap = CreateDescriptorHeap(
 		device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 128, true);
-	constexpr uint32_t kImGuiSrvIndex = 0;
+	// ImGuiのSRVは動的に確保する。Particle用の予約だけを維持する。
 	constexpr uint32_t kParticleInstancingSrvIndex = 7;
 
 	SrvManager srvManager;
 	if (!srvManager.Initialize(device.Get(), srvDescriptorheap.Get()) ||
-		!srvManager.Reserve(kImGuiSrvIndex) ||
 		!srvManager.Reserve(kParticleInstancingSrvIndex)) {
 		Log(logStream, "[SrvManager] Initialization failed.\n");
 		return -1;
@@ -2032,23 +2024,30 @@ int WINAPI WinMain(
 
 
 
-#ifdef USE_IMGUI
-	//imGuiの初期化
-	//こういうものとしてとらえる
-	IMGUI_CHECKVERSION();
-	ImGui::CreateContext();
-	ImGui::StyleColorsDark();
-	ImGui_ImplWin32_Init(hwnd);
-	ImGui_ImplDX12_Init(device.Get(),
-		dxCommon.GetBackBufferCount(),
-		dxCommon.GetRTVFormat(),
-		srvDescriptorheap.Get(),
-		srvManager.GetCPUHandle(kImGuiSrvIndex),
-		srvManager.GetGPUHandle(kImGuiSrvIndex));
-	ImGuiIO& io = ImGui::GetIO();
-	io.Fonts->Build();
+	// ==========================================
+	// ImGuiManager初期化（共有SRVヒープを借用）
+	// ==========================================
+	ImGuiManager imguiManager;
+	ImGuiManager::InitializeInfo imguiInfo{};
+	imguiInfo.hwnd = hwnd;
+	imguiInfo.device = device.Get();
+	imguiInfo.commandQueue = commandQueue;
+	imguiInfo.srvManager = &srvManager;
+	imguiInfo.numFramesInFlight = dxCommon.GetBackBufferCount();
+	imguiInfo.rtvFormat = dxCommon.GetRTVFormat();
+	imguiInfo.dsvFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
 
-	// STEP 4-3: デバッグ専用のテクスチャ確認UI。
+	// 非Debug構成では初期化は空処理となり、trueが返る。
+	if (!imguiManager.Initialize(imguiInfo)) {
+		Log(logStream, "[ImGuiManager] Initialization failed.\n");
+		return -1;
+	}
+
+	// 初期化成功後だけWinAppに非所有参照を登録する。
+	winApp.SetImGuiManager(&imguiManager);
+
+#ifdef USE_IMGUI
+	// 個別のテクスチャ確認UIはEditor側で管理する。
 	TextureInspector textureInspector;
 #endif
 
@@ -2268,12 +2267,11 @@ int WINAPI WinMain(
 		srvManager.PreDraw(commandList);
 
 		// ==========================================
-		// ImGui開始
+		// ImGui開始（PreDrawで前フレームのGPU完了を待機済み）
 		// ==========================================
+		imguiManager.BeginFrame();
+
 #ifdef USE_IMGUI
-		ImGui_ImplDX12_NewFrame();
-		ImGui_ImplWin32_NewFrame();
-		ImGui::NewFrame();
 
 
 		// ========================================
@@ -2283,7 +2281,7 @@ int WINAPI WinMain(
 
 		// 読み込み済み画像を同じSRVでImGuiへ表示する。
 		textureInspector.Draw(textureManager, srvManager, requiredTextures,
-			srvDescriptorheap.Get(), kImGuiSrvIndex, kParticleInstancingSrvIndex);
+			imguiManager, kParticleInstancingSrvIndex);
 
 		// ========================================
 		// 操作説明ウィンドウ
@@ -3496,8 +3494,9 @@ int WINAPI WinMain(
 			drawWorld("Object B World Matrix", objectBunny);
 		}
 		ImGui::End();
-		ImGui::Render();
 #endif
+		// UI構築を完了し、描画データを確定する。
+		imguiManager.EndFrame();
 
 		// ビューポートとシザーは共通設定。
 		commandList->RSSetViewports(1, &viewport);
@@ -3569,10 +3568,9 @@ int WINAPI WinMain(
 
 
 
-#ifdef USE_IMGUI
-		// 実際のcommandListのImGuiの描画コマンドを積む
-		ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), commandList);
-#endif
+		// 3D・Sprite・Particleの後に、同じSRVヒープでUIを重ねる。
+		// 非Debug構成ではDrawは何もしない。
+		imguiManager.Draw(commandList);
 
 		// 描画後処理はDirectXCommonへ集約
 		if (!dxCommon.PostDraw()) {
@@ -3586,9 +3584,10 @@ int WINAPI WinMain(
 	}
 
 
-	// GPUの処理完了を待機する
+	// 最後に投入した描画命令までGPUの処理完了を待機する。
+	// PostDrawのSignalに失敗した場合も、古いFence値だけで判断しない。
 	const bool finalGpuCompleted =
-		dxCommon.WaitForGPU();
+		dxCommon.SignalAndWait();
 
 	assert(finalGpuCompleted);
 
@@ -3598,20 +3597,15 @@ int WINAPI WinMain(
 			"[DirectX] Final GPU wait failed.\n"
 		);
 
-		return -1;
+		// GPUの安全な完了を確認できない場合、使用中かもしれない
+		// SRVやリソースを通常の終了処理で解放しない。
+		std::abort();
 	}
 
-	// ==============================
-	// GPU終了待機
-	// ==============================
-
-#ifdef USE_IMGUI
-	// ImGuiの終了処理。
-	// こういうもの。 初期化と逆順に行う
-	ImGui_ImplDX12_Shutdown();
-	ImGui_ImplWin32_Shutdown();
-	ImGui::DestroyContext();
-#endif
+	// GPU完了後、共有SRVヒープやウィンドウの破棄より先に終了する。
+	// 終了中のWindowsメッセージがImGuiへ届かないよう先に登録を解除する。
+	winApp.SetImGuiManager(nullptr);
+	imguiManager.Finalize();
 
 	// ==============================
 	// 終了処理

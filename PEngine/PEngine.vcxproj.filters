@@ -13,11 +13,17 @@
       <UniqueIdentifier>{67DA6AB6-F800-4c08-8B7A-83BB121AAD01}</UniqueIdentifier>
       <Extensions>rc;ico;cur;bmp;dlg;rc2;rct;bin;rgs;gif;jpg;jpeg;jpe;resx;tiff;tif;png;wav;mfcribbon-ms</Extensions>
     </Filter>
-    <Filter Include="imgui">
+    <Filter Include="externals\imgui">
       <UniqueIdentifier>{02421f03-7bd1-48d2-86df-a93eb1246958}</UniqueIdentifier>
     </Filter>
     <Filter Include="Application">
       <UniqueIdentifier>{F7BDE14B-CCD6-5F1D-A10F-224A1D9B1760}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Engine\Debug">
+      <UniqueIdentifier>{893870f3-5991-4f2d-9a45-f9c35be669cf}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Engine\Debug\ImGui">
+      <UniqueIdentifier>{93ea7d49-9c94-4346-a830-ede29a634bb1}</UniqueIdentifier>
     </Filter>
     <Filter Include="Engine">
       <UniqueIdentifier>{33939412-4E40-5126-9230-CD630EEEF301}</UniqueIdentifier>
@@ -82,6 +88,12 @@
     <Filter Include="Engine\Graphics\Common">
       <UniqueIdentifier>{bf8ba6b7-b0d0-4ede-beb1-db95025dfa26}</UniqueIdentifier>
     </Filter>
+    <Filter Include="externals">
+      <UniqueIdentifier>{aeb896ad-e194-49b9-9896-789aeb2318b8}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="externals\imgui\backends">
+      <UniqueIdentifier>{001cc945-d8ee-4f2e-9025-8370fb0e89bb}</UniqueIdentifier>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Application\main.cpp">
@@ -90,26 +102,26 @@
     <ClCompile Include="Engine\Math\Matrix.cpp">
       <Filter>Engine\Math</Filter>
     </ClCompile>
-    <ClCompile Include="..\externals\imgui\imgui.cpp">
-      <Filter>imgui</Filter>
+    <ClCompile Include="externals\imgui\imgui.cpp">
+      <Filter>externals\imgui</Filter>
     </ClCompile>
-    <ClCompile Include="..\externals\imgui\imgui_demo.cpp">
-      <Filter>imgui</Filter>
+    <ClCompile Include="externals\imgui\imgui_demo.cpp">
+      <Filter>externals\imgui</Filter>
     </ClCompile>
-    <ClCompile Include="..\externals\imgui\imgui_draw.cpp">
-      <Filter>imgui</Filter>
+    <ClCompile Include="externals\imgui\imgui_draw.cpp">
+      <Filter>externals\imgui</Filter>
     </ClCompile>
-    <ClCompile Include="..\externals\imgui\imgui_impl_dx12.cpp">
-      <Filter>imgui</Filter>
+    <ClCompile Include="externals\imgui\backends\imgui_impl_dx12.cpp">
+      <Filter>externals\imgui\backends</Filter>
     </ClCompile>
-    <ClCompile Include="..\externals\imgui\imgui_impl_win32.cpp">
-      <Filter>imgui</Filter>
+    <ClCompile Include="externals\imgui\backends\imgui_impl_win32.cpp">
+      <Filter>externals\imgui\backends</Filter>
     </ClCompile>
-    <ClCompile Include="..\externals\imgui\imgui_tables.cpp">
-      <Filter>imgui</Filter>
+    <ClCompile Include="externals\imgui\imgui_tables.cpp">
+      <Filter>externals\imgui</Filter>
     </ClCompile>
-    <ClCompile Include="..\externals\imgui\imgui_widgets.cpp">
-      <Filter>imgui</Filter>
+    <ClCompile Include="externals\imgui\imgui_widgets.cpp">
+      <Filter>externals\imgui</Filter>
     </ClCompile>
     <ClCompile Include="Engine\Platform\Input\Input.cpp">
       <Filter>Engine\Platform\Input</Filter>
@@ -189,6 +201,9 @@
     <ClCompile Include="Editor\Texture\TextureInspector.cpp">
       <Filter>ソース ファイル</Filter>
     </ClCompile>
+    <ClCompile Include="Engine\Debug\ImGui\ImGuiManager.cpp">
+      <Filter>Engine\Debug\ImGui</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <None Include=".editorconfig" />
@@ -223,29 +238,29 @@
     <ClInclude Include="Engine\Math\Matrix.h">
       <Filter>Engine\Math</Filter>
     </ClInclude>
-    <ClInclude Include="..\externals\imgui\imconfig.h">
-      <Filter>imgui</Filter>
+    <ClInclude Include="externals\imgui\imconfig.h">
+      <Filter>externals\imgui</Filter>
     </ClInclude>
-    <ClInclude Include="..\externals\imgui\imgui.h">
-      <Filter>imgui</Filter>
+    <ClInclude Include="externals\imgui\imgui.h">
+      <Filter>externals\imgui</Filter>
     </ClInclude>
-    <ClInclude Include="..\externals\imgui\imgui_impl_dx12.h">
-      <Filter>imgui</Filter>
+    <ClInclude Include="externals\imgui\backends\imgui_impl_dx12.h">
+      <Filter>externals\imgui\backends</Filter>
     </ClInclude>
-    <ClInclude Include="..\externals\imgui\imgui_impl_win32.h">
-      <Filter>imgui</Filter>
+    <ClInclude Include="externals\imgui\backends\imgui_impl_win32.h">
+      <Filter>externals\imgui\backends</Filter>
     </ClInclude>
-    <ClInclude Include="..\externals\imgui\imgui_internal.h">
-      <Filter>imgui</Filter>
+    <ClInclude Include="externals\imgui\imgui_internal.h">
+      <Filter>externals\imgui</Filter>
     </ClInclude>
-    <ClInclude Include="..\externals\imgui\imstb_rectpack.h">
-      <Filter>imgui</Filter>
+    <ClInclude Include="externals\imgui\imstb_rectpack.h">
+      <Filter>externals\imgui</Filter>
     </ClInclude>
-    <ClInclude Include="..\externals\imgui\imstb_textedit.h">
-      <Filter>imgui</Filter>
+    <ClInclude Include="externals\imgui\imstb_textedit.h">
+      <Filter>externals\imgui</Filter>
     </ClInclude>
-    <ClInclude Include="..\externals\imgui\imstb_truetype.h">
-      <Filter>imgui</Filter>
+    <ClInclude Include="externals\imgui\imstb_truetype.h">
+      <Filter>externals\imgui</Filter>
     </ClInclude>
     <ClInclude Include="Engine\Platform\Input\Input.h">
       <Filter>Engine\Platform\Input</Filter>
@@ -325,10 +340,13 @@
     <ClInclude Include="Editor\Texture\TextureInspector.h">
       <Filter>ヘッダー ファイル</Filter>
     </ClInclude>
+    <ClInclude Include="Engine\Debug\ImGui\ImGuiManager.h">
+      <Filter>Engine\Debug\ImGui</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
-    <Text Include="..\externals\imgui\LICENSE.txt">
-      <Filter>imgui</Filter>
+    <Text Include="externals\imgui\LICENSE.txt">
+      <Filter>externals\imgui</Filter>
     </Text>
   </ItemGroup>
 </Project>

@@ -8,7 +8,7 @@
 
 class TextureManager;
 class SrvManager;
-struct ID3D12DescriptorHeap;
+class ImGuiManager;
 
 // ========================================
 // テクスチャの確認用エディター
@@ -19,13 +19,12 @@ class TextureInspector {
 public:
     // ImGui::NewFrame()からImGui::Render()の間に呼び出す。
     // startupTextures: 起動時に登録したハンドル一覧（重複可）。
-    // imguiHeap: ImGui_ImplDX12_Initへ渡したものと同じヒープ。
+    // imgui: 初期化済みのImGui管理クラス。共有先とSRV所有状態を確認する。
     void Draw(
         const TextureManager& textures,
         const SrvManager& srvs,
         std::span<const TextureHandle> startupTextures,
-        ID3D12DescriptorHeap* imguiHeap,
-        uint32_t imguiSrvIndex,
+        const ImGuiManager& imgui,
         uint32_t particleSrvIndex
     );
 
